@@ -198,7 +198,7 @@ repack_data = converter.user3_to_json(
 
 枚举字段会按照真实底层存储宽度输出为 `[数值] 名称`。标量位标志枚举输出为标签数组。
 
-### 0.9.0 的 Bitset 输出（破坏性变更，尚未发布）
+### 0.9.0 的 Bitset 输出（破坏性变更）
 
 PyREUser3 不再为 `ace.Bitset` 或 ``ace.Bitset`1<T>`` 推断名称。即使 `T` 是已知枚举，
 位下标的业务含义也交给下游解释。普通枚举、固定 ID 和标量 Flags 的格式不变。
