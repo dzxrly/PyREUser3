@@ -15,7 +15,7 @@ from .models import (
     RawArrayValue,
     StructValue,
 )
-from ..enum_codec import bitset_enum_type, encode_bitset, encode_flags
+from ..enum_codec import encode_flags
 from ..native_structs import (
     NativeStructCodec,
     NativeStructValueError,
@@ -23,7 +23,7 @@ from ..native_structs import (
     registered_native_struct_codec,
     resolve_native_struct_codec,
 )
-from ..schema import ClassDef, FieldDef
+from ..schema import ClassDef, FieldDef, is_bitset_class
 
 
 class PackerValueMixin:
@@ -32,8 +32,15 @@ class PackerValueMixin:
     def _prepare_fields(self, class_def: ClassDef, raw_fields: Any) -> dict[str, Any]:
         """Prepare one schema-defined field mapping for later binary writing."""
 
-        if isinstance(raw_fields, dict):
-            raw_fields = self._normalize_bitset_fields(class_def, raw_fields)
+        bitset = is_bitset_class(class_name=class_def.name) and {
+            (field.name, field.is_array) for field in class_def.fields
+        } == {("_Value", True), ("_MaxElement", False)}
+        if bitset and (
+            not isinstance(raw_fields, dict)
+            or "_Value" not in raw_fields
+            or "_MaxElement" not in raw_fields
+        ):
+            raise PackError(f"{class_def.name} requires _Value and _MaxElement fields")
         if not isinstance(raw_fields, dict):
             value_fields = [
                 field for field in class_def.fields if field.name in {"_Value", "value__"}
@@ -50,6 +57,26 @@ class PackerValueMixin:
         for field_def in class_def.fields:
             key = field_def.name or "unnamed"
             raw_value = raw_fields.get(key, self._default_value(field_def))
+            if bitset:
+                if key == "_Value" and not isinstance(raw_value, list):
+                    raise PackError(f"{class_def.name} _Value must be an integer array")
+                values = raw_value if key == "_Value" else (raw_value,)
+                bits = field_def.size * 8
+                if field_def.field_type.startswith("S"):
+                    limit = 1 << (bits - 1)
+                    minimum, maximum = -limit, limit - 1
+                else:
+                    minimum, maximum = 0, (1 << bits) - 1
+                if any(
+                    type(item) is not int or not minimum <= item <= maximum
+                    for item in values
+                ):
+                    raise PackError(
+                        f"{class_def.name} {key} requires raw integers in "
+                        f"[{minimum}, {maximum}]"
+                    )
+                prepared[key] = raw_value
+                continue
             if (
                 class_default_enum in getattr(self, "enum_flags", set())
                 and isinstance(raw_value, list)
@@ -193,56 +220,6 @@ class PackerValueMixin:
             if candidate in getattr(self, "enum_lookup", {}):
                 return candidate
         return None
-
-    def _bitset_enum_for_class_name(self, class_name: str) -> str | None:
-        configured = getattr(self, "bitset_rules", {}).get(class_name)
-        candidate = configured or bitset_enum_type(class_name)
-        if candidate in getattr(self, "enum_lookup", {}):
-            return candidate
-        return None
-
-    def _normalize_bitset_fields(
-        self, class_def: ClassDef, raw_fields: dict[str, Any]
-    ) -> dict[str, Any]:
-        """Translate readable/v2 Bitset virtual fields to the schema's raw word array."""
-
-        enum_type = self._bitset_enum_for_class_name(class_def.name)
-        if enum_type is None:
-            return raw_fields
-        out = dict(raw_fields)
-        readable_labels = out.pop(enum_type, None)
-        word_count = out.pop("_WordCount", None)
-        max_element = out.get("_MaxElement")
-        raw_value = out.get("_Value")
-        labels = readable_labels
-        if labels is None and isinstance(raw_value, list):
-            if word_count is not None or any(
-                not isinstance(item, int) for item in raw_value
-            ):
-                labels = raw_value
-        if labels is None:
-            return out
-        if not isinstance(labels, list):
-            raise PackError(f"{class_def.name} readable bitset value must be an array")
-        if max_element is not None and not isinstance(max_element, int):
-            raise PackError(f"{class_def.name} _MaxElement must be an integer")
-        if word_count is not None and (
-            not isinstance(word_count, int) or word_count < 0
-        ):
-            raise PackError(
-                f"{class_def.name} _WordCount must be a non-negative integer"
-            )
-        try:
-            out["_Value"] = encode_bitset(
-                labels,
-                enum_type,
-                self.member_lookup,
-                max_element=max_element,
-                word_count=word_count,
-            )
-        except ValueError as exc:
-            raise PackError(str(exc)) from exc
-        return out
 
     def _prepare_object_ref(self, field_def: FieldDef, raw_value: Any) -> InstanceRef:
         """Turn nulls, explicit ids, or embedded nodes into an instance reference."""

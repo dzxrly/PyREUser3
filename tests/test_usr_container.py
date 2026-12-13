@@ -51,7 +51,6 @@ class ContainerExporter(
         self.serializable_to_fixed = {}
         self.generic_container_rules = {}
         self.generic_scalar_rules = {}
-        self.bitset_rules = {}
         self.param_type_default_enum = {}
         self.enum_underlying_types = {}
         self.enum_flags = set()
@@ -67,7 +66,6 @@ class ContainerPacker(PackerPlanMixin, PackerWriterMixin):
         self.member_lookup = {}
         self.enum_lookup = {}
         self.enum_flags = set()
-        self.bitset_rules = {}
         self.class_default_enums = {}
         self.instances = []
 
@@ -714,6 +712,151 @@ class UsrContainerTests(unittest.TestCase):
         }
         with self.assertRaisesRegex(PackError, "missing instance: -2"):
             packer.pack(invalid)
+
+    def test_bitset_readable_tree_and_strict_repack_round_trip(self):
+        cases = (
+            ("ace.Bitset`1<app.Mode>", [0x6A, 0x80000001, 0], 31, [1, 3, 5, 6, 32, 63]),
+            ("ace.Bitset`1<System.UInt32>", [], 32, []),
+            ("ace.Bitset", [0], 32, []),
+            ("ace.Bitset`1<app.MissingEnum>", [0x6A], 32, [1, 3, 5, 6]),
+        )
+        word_field = FieldDef(
+            name="_Value",
+            field_type="U32",
+            original_type="System.UInt32",
+            size=4,
+            align=4,
+            is_array=True,
+        )
+        capacity_field = FieldDef(
+            name="_MaxElement",
+            field_type="S32",
+            original_type="System.Int32",
+            size=4,
+            align=4,
+            is_array=False,
+        )
+        owner_fields = [word_field, capacity_field]
+        owner_values = {"_Value": [0x6A], "_MaxElement": 32}
+        owner = "app.BitsetOwner"
+        instances = {
+            "0": {"_class": None, "_kind": "null"},
+            "1": {"_class": owner, "fields": owner_values},
+        }
+        classes = {
+            1: ClassDef(
+                name=owner,
+                crc=0,
+                fields=owner_fields,
+            )
+        }
+        expected_owner = dict(owner_values)
+        for idx, (name, words, capacity, indices) in enumerate(cases, start=2):
+            field_name = f"_Set{idx}"
+            owner_fields.append(
+                FieldDef(
+                    name=field_name,
+                    field_type="Object",
+                    original_type=name,
+                    size=4,
+                    align=4,
+                    is_array=False,
+                ),
+            )
+            owner_values[field_name] = {"ref_instance_id": idx}
+            classes[idx] = ClassDef(
+                name=name,
+                crc=0,
+                fields=[word_field, capacity_field],
+            )
+            instances[str(idx)] = {
+                "_class": name,
+                "fields": {"_Value": words, "_MaxElement": capacity},
+            }
+            expected_owner[field_name] = {
+                name: {
+                    "_BitIndices": indices,
+                    "_MaxElement": capacity,
+                    "_WordCount": len(words),
+                }
+            }
+
+        roots = [1]
+        expected_readable = [{owner: expected_owner}]
+        for field_name in ("_Value", "value"):
+            idx = len(instances)
+            name = f"app.Owner{field_name}"
+            field = replace(
+                owner_fields[2],
+                name=field_name,
+            )
+            classes[idx] = ClassDef(
+                name=name,
+                crc=0,
+                fields=[field],
+            )
+            instances[str(idx)] = {
+                "_class": name,
+                "fields": {field_name: {"ref_instance_id": 2}},
+            }
+            roots.append(idx)
+            expected_readable.append({name: {field_name: expected_owner["_Set2"]}})
+
+        typedb = TypeDB(classes=classes)
+        packer = ContainerPacker(typedb=typedb)
+        document = make_repack_document(
+            instances=instances,
+            roots=roots,
+        )
+        binary = packer.pack(data=document)
+        with tempfile.TemporaryDirectory() as temp:
+            source = Path(temp) / "bitsets.user.3"
+            source.write_bytes(binary)
+            exporter = ContainerExporter(
+                typedb=typedb,
+                schema_path=Path(temp) / "schema.json",
+            )
+            exporter.enum_lookup = {"app.Mode": {1: ("A", 1)}}
+            exporter.tree_depth = 1
+            with patch("pyreuser3.export.fields.LARGE_ARRAY_RAW_THRESHOLD", 2):
+                readable = exporter._finalize_export_tree(
+                    value=exporter._postprocess_enum_nodes(
+                        value=exporter._parse_user3(user3_path=source),
+                    ),
+                )
+                exporter.tree_depth = 0
+                shallow = exporter._parse_user3(user3_path=source)
+                exporter.json_format = "repack"
+                repack = exporter._parse_user3_pack(user3_path=source)
+
+        self.assertEqual(readable, expected_readable)
+        self.assertEqual(shallow[0], {owner: owner_values})
+        for idx in range(2, 2 + len(cases)):
+            entry = repack["_instances"][str(idx)]
+            self.assertEqual(entry["_class"], instances[str(idx)]["_class"])
+            self.assertEqual(entry["fields"], instances[str(idx)]["fields"])
+        self.assertEqual(packer.pack(data=repack), binary)
+
+        with self.assertRaisesRegex(PackError, "requires repack JSON"):
+            packer.pack(data=readable)
+        for fields in (
+            {"_BitIndices": [1], "_MaxElement": 31, "_WordCount": 1},
+            {"_Value": [1], "_MaxElement": 31, "_WordCount": 1},
+            {"app.Mode": ["[1] A"], "_MaxElement": 31},
+            {"_Value": ["[1] A"], "_MaxElement": 31},
+            {"_Value": ["0x6a"], "_MaxElement": 31},
+            {"_Value": [True], "_MaxElement": 31},
+            {"_Value": [1.0], "_MaxElement": 31},
+            {"_Value": [-1], "_MaxElement": 31},
+            {"_Value": [1 << 32], "_MaxElement": 31},
+            {"_Value": 0, "_MaxElement": 31},
+            {"_Value": [0], "_MaxElement": False},
+            {"_MaxElement": 31},
+            {"_Value": [0]},
+        ):
+            with self.subTest(fields=fields), self.assertRaises(PackError):
+                repack["_instances"]["2"]["fields"] = fields
+                packer.pack(data=repack)
 
     def test_large_fixed_array_uses_lossless_raw_representation(self):
         class_hash = 0x10293847

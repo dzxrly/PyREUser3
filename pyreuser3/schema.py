@@ -16,6 +16,16 @@ BTABLE_ORDER_LIST_LEGACY_CRC = 0x6C85037C
 BTABLE_ORDER_LIST_LEGACY_FIELDS = ("_OperatorFactories", "_CommandFactories")
 
 
+def is_bitset_class(class_name: str) -> bool:
+    """Identify the non-generic and closed generic ace.Bitset schema classes."""
+    prefix = "ace.Bitset`1<"
+    return class_name == "ace.Bitset" or (
+        class_name.startswith(prefix)
+        and class_name.endswith(">")
+        and len(class_name) > len(prefix) + 1
+    )
+
+
 def murmur3_32(data: bytes, seed: int = 0xFFFFFFFF) -> int:
     """Compute the MurmurHash3 variant used by RE_RSZ type names.
 

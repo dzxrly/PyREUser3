@@ -23,7 +23,6 @@ class EnumPostprocessor(ExporterPostprocessMixin):
         self.serializable_to_fixed = {}
         self.generic_container_rules = {}
         self.generic_scalar_rules = {}
-        self.bitset_rules = {}
         self.param_type_default_enum = {}
         self.enum_underlying_types = {"via.ColorRampInterpolation": "S32"}
         self.enum_flags = set()
@@ -409,7 +408,6 @@ class ExporterEnumSourceMixinTests(unittest.TestCase):
 
         context = ExporterEnumSourceMixin.export_enum_context_internal(dump)
 
-        self.assertEqual(context["bitset_rules"], {"ace.Bitset`1<app.Mode>": "app.Mode"})
         self.assertEqual(
             context["generic_scalar_rules"],
             {"ace.btable.cEditFieldEnum`1<app.Mode>": "app.Mode"},

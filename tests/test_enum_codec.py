@@ -6,9 +6,7 @@ from pyreuser3.core import (
     PACK_JSON_FORMAT_V2,
 )
 from pyreuser3.enum_codec import (
-    decode_bitset,
     decode_flags,
-    encode_bitset,
     encode_flags,
     enum_member_for_value,
     is_probable_flags_enum,
@@ -41,7 +39,6 @@ class CodecPostprocessor(ExporterPostprocessMixin):
         self.generic_scalar_rules = {
             "ace.btable.cEditFieldEnum`1<app.Platform>": "app.Platform"
         }
-        self.bitset_rules = {"ace.Bitset`1<app.Platform>": "app.Platform"}
         self.param_type_default_enum = {}
         self.enum_member_to_types = {}
 
@@ -63,7 +60,6 @@ class CodecPlan(PackerPlanMixin):
             "app.Platform": {"PS5": 1, "XBS": 2, "STM": 8},
             "app.Mask": {"ANGRY": 2, "UNIQUE_03": 64},
         }
-        self.bitset_rules = {"ace.Bitset`1<app.Platform>": "app.Platform"}
         self.enum_flags = {"app.Mask"}
         self.class_default_enums = {"ace.btable.cEditFieldEnum`1<app.Mask>": "app.Mask"}
 
@@ -77,44 +73,6 @@ class EnumCodecTests(unittest.TestCase):
         )
         self.assertIsNone(
             enum_member_for_value(lookup, "app.Wide", 0x80000000, {"app.Wide": "U64"})
-        )
-
-    def test_bitset_codec_preserves_unknown_bits_and_word_count(self):
-        lookup = {"app.Platform": {1: ("PS5", 1), 8: ("STM", 8)}}
-        labels = decode_bitset([0x102, 0x20], "app.Platform", lookup, 32)
-        self.assertEqual(labels, ["[1] PS5", "[8] STM", "[37] <unknown>"])
-        self.assertEqual(
-            encode_bitset(labels, "app.Platform", {"app.Platform": {}}, 32, 2),
-            [0x102, 0x20],
-        )
-        self.assertEqual(
-            encode_bitset([], "app.Platform", {"app.Platform": {}}, 32, 0),
-            [],
-        )
-
-    def test_readable_and_repack_bitset_shapes(self):
-        post = CodecPostprocessor()
-        raw = {
-            "ace.Bitset`1<app.Platform>": {
-                "_Value": [262],
-                "_MaxElement": 32,
-            }
-        }
-        self.assertEqual(
-            post._postprocess_enum_nodes(raw),
-            {
-                "app.Platform": ["[1] PS5", "[2] XBS", "[8] STM"],
-                "_MaxElement": 32,
-                "_WordCount": 1,
-            },
-        )
-        self.assertEqual(
-            post._postprocess_enum_nodes(
-                raw["ace.Bitset`1<app.Platform>"],
-                current_class="ace.Bitset`1<app.Platform>",
-                output_mode="repack",
-            )["_Value"],
-            ["[1] PS5", "[2] XBS", "[8] STM"],
         )
 
     def test_cedit_wrapper_collapses_to_enum_label(self):
@@ -182,26 +140,8 @@ class EnumCodecTests(unittest.TestCase):
             {"Mask": "[66] ANGRY_UNIQUE_03"},
         )
 
-    def test_plan_normalizes_bitset_v2_and_scalar_flags(self):
+    def test_plan_combines_scalar_flags(self):
         plan = CodecPlan()
-        bitset_class = ClassDef(
-            name="ace.Bitset`1<app.Platform>",
-            crc=1,
-            fields=[
-                FieldDef("_Value", "U32", "System.UInt32", 4, 4, True),
-                FieldDef("_MaxElement", "S32", "System.Int32", 4, 4, False),
-            ],
-        )
-        normalized = plan._normalize_bitset_fields(
-            bitset_class,
-            {
-                "_Value": ["[1] PS5", "[8] STM"],
-                "_MaxElement": 32,
-                "_WordCount": 1,
-            },
-        )
-        self.assertEqual(normalized, {"_Value": [258], "_MaxElement": 32})
-
         flag_field = FieldDef("Mask", "U64", "app.Mask", 8, 8, False)
         self.assertEqual(
             plan._prepare_field_value(flag_field, ["[2] ANGRY", "[64] UNIQUE_03"]),

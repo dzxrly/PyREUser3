@@ -8,6 +8,24 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..schema import is_bitset_class
+
+
+def has_readable_bitset(value: Any) -> bool:
+    """Identify a readable Bitset in a field value or in its array of objects."""
+    items = value if isinstance(value, list) else (value,)
+    for item in items:
+        if isinstance(item, dict) and len(item) == 1:
+            name, payload = next(iter(item.items()))
+            if (
+                isinstance(name, str)
+                and is_bitset_class(class_name=name)
+                and isinstance(payload, dict)
+                and payload.keys() == {"_BitIndices", "_MaxElement", "_WordCount"}
+            ):
+                return True
+    return False
+
 
 class ExporterTreeMixin:
     """Resolve flat RSZ instance references into compact JSON object trees while preserving
@@ -144,7 +162,9 @@ class ExporterTreeMixin:
             Any: Normalized value ready for the next parse, export, post-processing, or pack step.
         """
         if isinstance(value, dict) and len(value) == 1 and "_Value" in value:
-            return value["_Value"]
+            field_value = value["_Value"]
+            if not has_readable_bitset(value=field_value):
+                return field_value
         return value
 
     def _resolve_compact_value(
@@ -258,11 +278,34 @@ class ExporterTreeMixin:
 
         data = inst.get("data", {})
         class_name = data.get("_class", inst.get("class_name", "Unknown Class"))
-        class_name = self._normalize_to_fixed_enum_type(class_name)
         fields = data.get("fields", {})
         if not isinstance(fields, dict):
             fields = {}
 
+        if is_bitset_class(class_name=class_name):
+            words = fields.get("_Value")
+            max_element = fields.get("_MaxElement")
+            if (
+                isinstance(words, list)
+                and all(type(word) is int for word in words)
+                and type(max_element) is int
+            ):
+                indices = []
+                for word_index, word in enumerate(words):
+                    remaining = word & 0xFFFFFFFF
+                    while remaining:
+                        lowest_bit = remaining & -remaining
+                        indices.append(word_index * 32 + lowest_bit.bit_length() - 1)
+                        remaining ^= lowest_bit
+                return {
+                    class_name: {
+                        "_BitIndices": indices,
+                        "_MaxElement": max_element,
+                        "_WordCount": len(words),
+                    }
+                }
+
+        class_name = self._normalize_to_fixed_enum_type(class_name)
         resolved = self._resolve_compact_value_with_info(
             fields, idx_map, depth, instance_info_map, visited
         )
