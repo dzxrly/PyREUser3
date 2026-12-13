@@ -85,7 +85,6 @@ class User3Packer(PackerPlanMixin, PackerWriterMixin):
         # numeric packing stay reversible.
         self.enum_underlying_types: dict[str, str] = {}
         self.native_struct_layouts: dict[str, dict] = {}
-        self.bitset_rules: dict[str, str] = {}
         self.class_default_enums: dict[str, str] = {}
         self.enum_lookup = self._load_enum_lookup()
         self.member_lookup = self._build_member_lookup()
@@ -318,13 +317,6 @@ class User3Packer(PackerPlanMixin, PackerWriterMixin):
                 for enum_name, storage_type in enum_underlying_types.items():
                     if isinstance(enum_name, str) and isinstance(storage_type, str):
                         self.enum_underlying_types[enum_name] = storage_type
-            bitset_rules = enum_context.get("bitset_rules")
-            if isinstance(bitset_rules, dict):
-                self.bitset_rules = {
-                    class_name: enum_type
-                    for class_name, enum_type in bitset_rules.items()
-                    if isinstance(class_name, str) and isinstance(enum_type, str)
-                }
             generic_scalar_rules = enum_context.get("generic_scalar_rules")
             if isinstance(generic_scalar_rules, dict):
                 for class_name, enum_type in generic_scalar_rules.items():

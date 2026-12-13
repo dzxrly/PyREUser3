@@ -153,8 +153,6 @@ class PackerPlanMixin(PackerValueMixin):
             if isinstance(fields, dict)
             else None
         )
-        if self._bitset_enum_for_class_name(class_name) is not None:
-            field_names = None
         resolved = self.typedb.get_class_for_fields(
             class_name,
             field_names=field_names,
@@ -181,7 +179,6 @@ class PackerPlanMixin(PackerValueMixin):
             fields = entry.get("fields", {})
             if not isinstance(fields, dict):
                 raise PackError(f"instance {idx} fields must be an object")
-            fields = self._normalize_bitset_fields(spec.class_def, fields)
             self._validate_known_fields(idx, spec.class_def, fields)
             before_count = len(self.instances)
             spec.fields = self._prepare_fields(spec.class_def, fields)
@@ -406,14 +403,10 @@ class PackerPlanMixin(PackerValueMixin):
             if isinstance(fields, dict)
             else None
         )
-        if self._bitset_enum_for_class_name(class_name) is not None:
-            field_names = None
         resolved = self.typedb.get_class_for_fields(class_name, field_names=field_names)
         if resolved is None:
             raise PackError(f"class not found in schema: {class_name}")
         class_hash, class_def = resolved
-        fields = self._normalize_bitset_fields(class_def, fields)
-
         spec = InstanceSpec(class_hash=class_hash, class_def=class_def)
         spec.fields = self._prepare_fields(class_def, fields)
         instance_id = len(self.instances)

@@ -196,9 +196,50 @@ repack_data = converter.user3_to_json(
 使用 `json_format="readable"` 时返回与 `export_file()` 一致的只读导出结构；使用
 `json_format="repack"` 时返回可传给 `pack()` 的完整实例表结构。封回器会拒绝 readable JSON。
 
-枚举字段会按照真实底层存储宽度输出为 `[数值] 名称`。标量位标志枚举输出为标签数组；
-``ace.Bitset`1<T>`` 输出为枚举索引标签，并保留 `_MaxElement` 与 `_WordCount`，因此未知位和
-填充词也可以无损封回。新的 repack 文档格式为 `re_user3_pack_v3`，它会分别记录自动探测到的
+枚举字段会按照真实底层存储宽度输出为 `[数值] 名称`。标量位标志枚举输出为标签数组。
+
+### 0.9.0 的 Bitset 输出（破坏性变更，尚未发布）
+
+PyREUser3 不再为 `ace.Bitset` 或 ``ace.Bitset`1<T>`` 推断名称。即使 `T` 是已知枚举，
+位下标的业务含义也交给下游解释。普通枚举、固定 ID 和标量 Flags 的格式不变。
+回封器不再接受旧版 Bitset 标签，请从原始 `.user.3` 重新导出。
+
+> `_BitIndices` 从零开始，按升序列出所有置位的绝对下标。第一个 32 位字的最低位
+> 是第 0 位，第二个字从第 32 位开始。`_MaxElement` 记录声明容量，超出容量的置位也会保留。
+> `_WordCount` 记录实际字数，空数组 `[]` 和单个零字 `[0]` 分别对应 0 和 1。
+
+以单字 `0x6A`（十进制 106）为例，只读的 `readable` 在原字段下保留实际类名。
+
+```json
+{
+  "_StageBit": {
+    "ace.Bitset`1<app.FieldDef.STAGE>": {
+      "_BitIndices": [1, 3, 5, 6],
+      "_MaxElement": 7,
+      "_WordCount": 1
+    }
+  }
+}
+```
+
+> `repack` 实例中的 `_class` 记录实际类型，`fields` 保存原始字段。
+> `_Value` 是原始 32 位无符号整数数组，保留所有零字，包括末尾的填充字。
+
+下面摘录同一 Bitset 在 `repack` 实例表中的内容。回封时需传入完整的 `repack` 文档。
+
+```json
+{
+  "_class": "ace.Bitset`1<app.FieldDef.STAGE>",
+  "fields": {
+    "_Value": [106],
+    "_MaxElement": 7
+  }
+}
+```
+
+### 回封文档布局
+
+新的 repack 文档格式为 `re_user3_pack_v3`，它会分别记录自动探测到的
 USR 外层布局、RSZ 头族和文件中的真实 RSZ 版本，并保留 resource 与 userdata 依赖表。布局
 候选及其读取/回封能力状态集中声明在 `pyreuser3/usr_layouts.py`，RSZ 字段定义仍来自传入的
 REFramework 兼容模板。已验证的现代头族接受通过完整结构校验的 RSZ v4+ 文件，并原样保留

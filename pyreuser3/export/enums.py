@@ -296,7 +296,6 @@ class ExporterEnumSourceMixin:
             "serializable_to_fixed": {},
             "generic_container_rules": {},
             "generic_scalar_rules": {},
-            "bitset_rules": {},
             "generic_candidates": {},
             "enum_underlying_types": {},
             "native_struct_layouts": {},
@@ -509,9 +508,7 @@ class ExporterEnumSourceMixin:
             if len(enum_args) != 1:
                 continue
             enum_type = enum_args[0]
-            if class_name.startswith("ace.Bitset`1<"):
-                state["bitset_rules"][class_name] = enum_type
-            elif class_name.startswith("ace.btable.cEditFieldEnum`1<"):
+            if class_name.startswith("ace.btable.cEditFieldEnum`1<"):
                 state["generic_scalar_rules"][class_name] = enum_type
             elif len(param_args) == 1 and (
                 enum_type.endswith("_Fixed") or "cEnumerableParam" in class_name
@@ -526,7 +523,6 @@ class ExporterEnumSourceMixin:
             "serializable_to_fixed": serializable_to_fixed,
             "generic_container_rules": state["generic_container_rules"],
             "generic_scalar_rules": state["generic_scalar_rules"],
-            "bitset_rules": state["bitset_rules"],
             "enum_underlying_types": state["enum_underlying_types"],
             "native_struct_layouts": state["native_struct_layouts"],
         }

@@ -176,9 +176,54 @@ shape is read-only. Use `json_format="repack"` for the full document accepted by
 Readable enum fields are rendered as `[numeric] Name` labels using the enum's actual
 storage width and signedness, so signed Fixed IDs match their in-game runtime values.
 Repack documents retain canonical unsigned Fixed prefixes for stable machine editing.
-Scalar flag enums are rendered as arrays of labels. ``ace.Bitset`1<T>`` values are
-rendered as enum-index labels together with `_MaxElement` and `_WordCount`, so unknown
-bits and padded word arrays remain reversible. Repack exports use
+Scalar flag enums are rendered as arrays of labels.
+
+### Bitset output in 0.9.0 (breaking change, unreleased)
+
+PyREUser3 now leaves the interpretation of `ace.Bitset` and ``ace.Bitset`1<T>`` to
+the caller, even when `T` is a known enum. Ordinary enums, Fixed IDs and scalar
+flags keep their existing formats. Re-export old label-based Bitsets from the
+original `.user.3` files. The packer no longer accepts Bitset labels.
+
+> `_BitIndices` lists set bits in ascending order, starting at zero. Bit 0 is the
+> least significant bit of the first 32-bit word. Bit 32 starts the second word.
+> `_MaxElement` is the declared capacity. Bits beyond it are retained.
+> `_WordCount` is the number of stored words, so `[]` and `[0]` remain distinct.
+
+For the word `0x6A` (106), the read-only `readable` tree keeps the class name
+inside the original field.
+
+```json
+{
+  "_StageBit": {
+    "ace.Bitset`1<app.FieldDef.STAGE>": {
+      "_BitIndices": [1, 3, 5, 6],
+      "_MaxElement": 7,
+      "_WordCount": 1
+    }
+  }
+}
+```
+
+> In a `repack` instance, `_class` identifies the original type and `fields` holds
+> its data. `_Value` contains the raw unsigned 32-bit words, including trailing zeros.
+
+The same Bitset appears in the `repack` instance table as follows (excerpt).
+Only the full `repack` document can be packed.
+
+```json
+{
+  "_class": "ace.Bitset`1<app.FieldDef.STAGE>",
+  "fields": {
+    "_Value": [106],
+    "_MaxElement": 7
+  }
+}
+```
+
+### Repack layout
+
+Repack exports use
 `re_user3_pack_v3`, which records the independently detected USR outer layout, RSZ
 header family, and numeric RSZ version while preserving resource and userdata
 dependency tables. Layout candidates and their read/repack capability status are

@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core import BinaryReader, PACK_JSON_FORMAT, ParseError, align
+from ..schema import is_bitset_class
 from ..usr_container import detect_usr_layout
 
 
@@ -412,13 +413,18 @@ class ExporterUser3ParserMixin:
                 fields = data.get("fields", {})
                 if not isinstance(fields, dict):
                     fields = {}
-                # Register enum values through the shared lookup tables so readable
-                # labels and numeric packing stay reversible.
-                entry["fields"] = self._postprocess_enum_nodes(
-                    fields,
-                    current_class=class_name if isinstance(class_name, str) else None,
-                    output_mode="repack",
-                )
+                if isinstance(class_name, str) and is_bitset_class(
+                    class_name=class_name
+                ):
+                    entry["fields"] = fields
+                else:
+                    entry["fields"] = self._postprocess_enum_nodes(
+                        value=fields,
+                        current_class=(
+                            class_name if isinstance(class_name, str) else None
+                        ),
+                        output_mode="repack",
+                    )
             instances[str(idx)] = entry
 
         raw_array_count = self._count_raw_array_payloads(instances)

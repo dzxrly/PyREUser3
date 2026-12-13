@@ -32,9 +32,21 @@ until real fixtures provide byte-for-byte validation.
 Repeated operations on one `REUser3Converter` reuse schema and il2cpp metadata,
 with automatic file-signature invalidation and an explicit
 `clear_metadata_cache()` escape hatch. Batch patching reuses one exporter and
-packer. Signed `-1` null object references and very large fixed-width arrays are
-preserved losslessly; large arrays use a compact raw payload instead of millions
-of Python scalar objects.
+packer. Signed `-1` null object references are preserved. Very large fixed-width
+arrays normally use a compact raw payload. Bitset words always remain explicit.
+
+### Bitsets in 0.9.0 (breaking change, unreleased)
+
+> `_BitIndices` lists absolute set-bit positions in ascending order, starting at
+> the least significant bit of word zero. `_MaxElement` is the declared capacity.
+> `_WordCount` counts stored words. `_Value` holds the original unsigned 32-bit words.
+
+PyREUser3 no longer maps `ace.Bitset` or ``ace.Bitset`1<T>`` to enum names.
+Read-only `readable` keeps the class wrapper, `_BitIndices`, `_MaxElement` and
+`_WordCount`, including bits beyond capacity. The `repack` instance keeps the
+original type and fields (`_Value` and `_MaxElement`), including trailing zero
+words. Re-export legacy Bitset labels from the original `.user.3` files.
+Ordinary enums, Fixed IDs and scalar flags are unchanged.
 
 ## Requirements
 

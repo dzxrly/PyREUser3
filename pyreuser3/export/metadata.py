@@ -240,7 +240,6 @@ class ExporterMetadataMixin:
         self.serializable_to_fixed = {}
         self.generic_container_rules = {}
         self.generic_scalar_rules = {}
-        self.bitset_rules = {}
         self.param_type_default_enum = {}
         self.enum_underlying_types = {}
         self.native_struct_layouts = {}
@@ -317,15 +316,6 @@ class ExporterMetadataMixin:
             self.generic_scalar_rules = {
                 class_name: enum_type
                 for class_name, enum_type in generic_scalar_rules.items()
-                if isinstance(class_name, str)
-                and isinstance(enum_type, str)
-                and enum_type in self.enum_lookup
-            }
-        bitset_rules = raw.get("bitset_rules")
-        if isinstance(bitset_rules, dict):
-            self.bitset_rules = {
-                class_name: enum_type
-                for class_name, enum_type in bitset_rules.items()
                 if isinstance(class_name, str)
                 and isinstance(enum_type, str)
                 and enum_type in self.enum_lookup

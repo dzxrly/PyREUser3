@@ -108,7 +108,6 @@ class User3Exporter(
         self.serializable_to_fixed: dict[str, str] = {}
         self.generic_container_rules: dict[str, tuple[str, str]] = {}
         self.generic_scalar_rules: dict[str, str] = {}
-        self.bitset_rules: dict[str, str] = {}
         self.param_type_default_enum: dict[str, str] = {}
         self.enum_underlying_types: dict[str, str] = {}
         self.native_struct_layouts: dict[str, dict] = {}

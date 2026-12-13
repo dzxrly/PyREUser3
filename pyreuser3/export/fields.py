@@ -23,7 +23,7 @@ from ..native_structs import (
     decode_native_struct,
     resolve_native_struct_codec,
 )
-from ..schema import ClassDef, FieldDef
+from ..schema import ClassDef, FieldDef, is_bitset_class
 
 
 LARGE_ARRAY_RAW_THRESHOLD = 1_000_000
@@ -192,7 +192,12 @@ class ExporterFieldParserMixin:
         return reader.read_s32()
 
     def _parse_field_value(
-        self, reader: BinaryReader, field: FieldDef, depth: int = 0
+        self,
+        reader: BinaryReader,
+        field: FieldDef,
+        depth: int = 0,
+        *,
+        owner_class: str | None = None,
     ) -> Any:
         """Parse field value.
 
@@ -203,6 +208,7 @@ class ExporterFieldParserMixin:
             reader (BinaryReader): BinaryReader positioned at the value to parse.
             field (FieldDef): Schema field definition for the value being parsed or written.
             depth (int): Remaining recursive expansion depth for reference traversal.
+            owner_class (str | None): Schema class for an instance field, when available.
 
         Returns:
             Any: Normalized value ready for the next parse, export, post-processing, or pack step.
@@ -219,7 +225,11 @@ class ExporterFieldParserMixin:
                 raise ParseError(
                     f"array {field.name!r} with {count} items exceeds the data section"
                 )
-            if count > LARGE_ARRAY_RAW_THRESHOLD:
+            if count > LARGE_ARRAY_RAW_THRESHOLD and not (
+                field.name == "_Value"
+                and owner_class is not None
+                and is_bitset_class(class_name=owner_class)
+            ):
                 if payload_end is None:
                     raise ParseError(
                         f"variable-size array {field.name!r} is too large to parse safely: "
@@ -372,6 +382,8 @@ class ExporterFieldParserMixin:
                 align(reader.tell(), 4 if field.is_array else max(field.align, 1))
             )
             out["fields"][field.name or "unnamed"] = self._parse_field_value(
-                reader, field, depth=0
+                reader=reader,
+                field=field,
+                owner_class=cls.name,
             )
         return out
