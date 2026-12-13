@@ -35,7 +35,7 @@ with automatic file-signature invalidation and an explicit
 packer. Signed `-1` null object references are preserved. Very large fixed-width
 arrays normally use a compact raw payload. Bitset words always remain explicit.
 
-### Bitsets in 0.9.0 (breaking change, unreleased)
+### Bitsets in 0.9.0 (breaking change)
 
 > `_BitIndices` lists absolute set-bit positions in ascending order, starting at
 > the least significant bit of word zero. `_MaxElement` is the declared capacity.

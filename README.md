@@ -178,7 +178,7 @@ storage width and signedness, so signed Fixed IDs match their in-game runtime va
 Repack documents retain canonical unsigned Fixed prefixes for stable machine editing.
 Scalar flag enums are rendered as arrays of labels.
 
-### Bitset output in 0.9.0 (breaking change, unreleased)
+### Bitset output in 0.9.0 (breaking change)
 
 PyREUser3 now leaves the interpretation of `ace.Bitset` and ``ace.Bitset`1<T>`` to
 the caller, even when `T` is a known enum. Ordinary enums, Fixed IDs and scalar
