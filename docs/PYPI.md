@@ -67,6 +67,11 @@ On matching `via.AnimationCurve` and `via.AnimationCurve3D` layouts, a loop
 count of three might appear as `{"Count": 3, "High16": 0}`. Edit only `Count`
 and preserve `High16`.
 
+Version 0.9.2 recognizes both `LoopCount` and numbered names such as
+`v5_LoopCount` on matching curves. JSON keys retain the schema's spelling.
+Use the same schema for export and packing, and re-export from the original
+files if you switch to a schema with different field names.
+
 #### Bitset output (0.9.0)
 
 > `_BitIndices` lists absolute set-bit positions in ascending order, starting at

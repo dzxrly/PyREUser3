@@ -342,7 +342,7 @@ def is_curve_loop_count(
         or field.size != 4
         or field.align != 4
         or not re.fullmatch(
-            pattern=r"v[0-9]+_LoopCount",
+            pattern=r"(?:v[0-9]+_)?LoopCount",
             string=field.name,
         )
     ):

@@ -237,6 +237,10 @@ repack_data = converter.user3_to_json(
 `LoopCount` 仍占四字节，例如 `{"Count": 3, "High16": 0}`。回封时两项都要保留。
 修改循环次数只需改动 `Count`，让 `High16` 保持原值。
 
+从 0.9.2 起，`LoopCount` 和 `v5_LoopCount` 这类带编号的名称使用相同的曲线布局校验。
+JSON 键名沿用所选模板中的字段名，例如 `Keys` 或 `v0_Keys`。尚未识别的 `v2` 等占位名也会保留。
+导出和回封请使用同一份模板。切换到字段名有变化的模板时，请从原始 `.user.3` 文件重新导出后再编辑。
+
 #### Bitset 输出（0.9.0）
 
 PyREUser3 不再为 `ace.Bitset` 或 ``ace.Bitset`1<T>`` 推断名称。即使 `T` 是已知枚举，
