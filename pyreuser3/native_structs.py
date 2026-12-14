@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import math
 import numbers
-import re
 import struct
 from dataclasses import dataclass
 from typing import Any
@@ -341,10 +340,7 @@ def is_curve_loop_count(
         or field.is_array
         or field.size != 4
         or field.align != 4
-        or not re.fullmatch(
-            pattern=r"(?:v[0-9]+_)?LoopCount",
-            string=field.name,
-        )
+        or field.name != "LoopCount"
     ):
         return False
 

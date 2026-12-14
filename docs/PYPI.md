@@ -37,13 +37,14 @@ with automatic file-signature invalidation and an explicit
 packer. Signed `-1` null object references are preserved. Very large fixed-width
 arrays normally use a compact raw payload. Bitset words always remain explicit.
 
-### Breaking changes in 0.9.0 and 0.9.1
+### Breaking changes from 0.8.1 to 0.9.x
 
-Re-export affected JSON from the original `.user.3` files and update scripts
-that read or edit these fields. If you already use 0.9.0, only the curve
-changes below are new.
+Use an updated RSZ_Generator schema for the target game version with canonical
+field names such as `Keys`, `LoopCount`, and `RequestSetIndex`. Re-export affected
+JSON from the original `.user.3` files, update scripts for the field names and
+value formats below, and use the same schema when packing.
 
-#### KeyFrame and LoopCount (0.9.1)
+#### KeyFrame and LoopCount
 
 > `Value` is a 32-bit float. `CurveType` is a signed 16-bit interpolation code
 > that preserves unknown values. `Time` and the incoming and outgoing tangent
@@ -67,12 +68,10 @@ On matching `via.AnimationCurve` and `via.AnimationCurve3D` layouts, a loop
 count of three might appear as `{"Count": 3, "High16": 0}`. Edit only `Count`
 and preserve `High16`.
 
-Version 0.9.2 recognizes both `LoopCount` and numbered names such as
-`v5_LoopCount` on matching curves. JSON keys retain the schema's spelling.
-Use the same schema for export and packing, and re-export from the original
-files if you switch to a schema with different field names.
+Native loop-count handling requires the exact field name `LoopCount`. JSON keys
+follow the selected schema, including unresolved placeholders such as `v2`.
 
-#### Bitset output (0.9.0)
+#### Bitset output
 
 > `_BitIndices` lists absolute set-bit positions in ascending order, starting at
 > the least significant bit of word zero. `_MaxElement` is the declared capacity.

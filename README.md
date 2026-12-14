@@ -178,13 +178,14 @@ storage width and signedness, so signed Fixed IDs match their in-game runtime va
 Repack documents retain canonical unsigned Fixed prefixes for stable machine editing.
 Scalar flag enums are rendered as arrays of labels.
 
-### Breaking changes in 0.9.0 and 0.9.1
+### Breaking changes from 0.8.1 to 0.9.x
 
-Re-export affected JSON from the original `.user.3` files and update scripts
-that read or edit these fields. If you already use 0.9.0, only the curve
-changes below are new.
+Use an updated RSZ_Generator schema for the target game version with canonical
+field names such as `Keys`, `LoopCount`, and `RequestSetIndex`. Re-export affected
+JSON from the original `.user.3` files, update scripts for the field names and
+value formats below, and use the same schema when packing.
 
-#### KeyFrame and LoopCount (0.9.1)
+#### KeyFrame and LoopCount
 
 > `via.KeyFrame` is the RE Engine keyframe value type, and `LoopCount` is the
 > 4-byte loop-count field on `via.AnimationCurve` and `via.AnimationCurve3D`.
@@ -224,13 +225,10 @@ with matching layouts, `LoopCount` still occupies 4 bytes. A value such as
 `{"Count": 3, "High16": 0}` requires both fields when packing.
 When changing the loop count, modify only `Count` and preserve `High16`.
 
-Starting with 0.9.2, both `LoopCount` and numbered names such as
-`v5_LoopCount` use the same curve layout checks. JSON keys follow the
-selected schema exactly, including `Keys` or `v0_Keys` and unnamed slots
-such as `v2`. Use the same schema for export and packing. If the field
-names change, re-export the original `.user.3` files before editing.
+Native loop-count handling requires the exact field name `LoopCount`. JSON keys
+follow the selected schema, including unresolved placeholders such as `v2`.
 
-#### Bitset output (0.9.0)
+#### Bitset output
 
 PyREUser3 now leaves the interpretation of `ace.Bitset` and ``ace.Bitset`1<T>`` to
 the caller, even when `T` is a known enum. Ordinary enums, Fixed IDs and scalar
