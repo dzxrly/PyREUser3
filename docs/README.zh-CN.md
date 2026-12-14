@@ -198,11 +198,50 @@ repack_data = converter.user3_to_json(
 
 枚举字段会按照真实底层存储宽度输出为 `[数值] 名称`。标量位标志枚举输出为标签数组。
 
-### 0.9.0 的 Bitset 输出（破坏性变更）
+### 0.9.0 和 0.9.1 的破坏性变更
+
+请从原始 `.user.3` 文件重新导出受影响的 JSON，并更新读写相关字段的脚本。
+如果已经使用 0.9.0，本次升级只需处理曲线字段的变化。
+
+#### 关键帧与循环次数（0.9.1）
+
+> `via.KeyFrame` 是 RE Engine 的关键帧结构，`LoopCount` 是曲线的循环计数字段。
+> `Value` 是曲线值（32 位单精度浮点数）。`CurveType` 是插值类型，使用有符号 16 位
+> 整数表示，未知枚举值也按原数值保留。`Time` 是时间，`InNormalY`、`InNormalX`
+> 是入切线分量，`OutNormalY`、`OutNormalX` 是出切线分量。这五个值均为 16 位
+> 半精度浮点数。二进制采用小端字节序，每对切线分量先存 Y，再存 X。
+> `Count` 是循环次数，`High16` 保存原字段的高 16 位，两者都是 0 到 65535 的整数。
+
+`readable` 和 `repack` 中的单个关键帧和数组元素都按下例导出。
+模板须声明 `type=KeyFrame`、`original_type=via.KeyFrame`、`size=16`、`align=16`，
+并通过同版 `il2cpp_dump.json` 的布局校验。布局不匹配或帧内含非有限浮点数时，
+整帧以 `raw` 保留原始字节。
+
+```json
+{
+  "Value": 1.5,
+  "CurveType": 2,
+  "Time": 0.25,
+  "InNormalY": 0.0,
+  "InNormalX": -1.0,
+  "OutNormalY": 0.0,
+  "OutNormalX": 1.0
+}
+```
+
+`readable` 只供查看，默认将浮点数舍入到小数点后四位。在 `user3_to_json()` 中传入
+`round_floats=False` 可查看完整精度。`repack` 保留原始精度。要修改曲线，请编辑
+`repack` 中的字段，并将完整文档传给 `pack()`。
+
+`via.AnimationCurve`、`via.AnimationCurve3D` 及其直接子类在模板中具有匹配的曲线布局时，
+`LoopCount` 仍占四字节，例如 `{"Count": 3, "High16": 0}`。回封时两项都要保留。
+修改循环次数只需改动 `Count`，让 `High16` 保持原值。
+
+#### Bitset 输出（0.9.0）
 
 PyREUser3 不再为 `ace.Bitset` 或 ``ace.Bitset`1<T>`` 推断名称。即使 `T` 是已知枚举，
 位下标的业务含义也交给下游解释。普通枚举、固定 ID 和标量 Flags 的格式不变。
-回封器不再接受旧版 Bitset 标签，请从原始 `.user.3` 重新导出。
+回封器不再接受旧版 Bitset 标签。
 
 > `_BitIndices` 从零开始，按升序列出所有置位的绝对下标。第一个 32 位字的最低位
 > 是第 0 位，第二个字从第 32 位开始。`_MaxElement` 记录声明容量，超出容量的置位也会保留。
@@ -250,12 +289,14 @@ API 则把它们报告为结构化警告；repack 导出会把同一诊断写入
 获得真实样本并完成逐字节回封验证后才能启用 repack。v1 和 v2 文档仍可识别以便诊断，但由于
 缺少必要的布局元数据，封回前必须从源文件重新导出为 v3。
 
-定长 RE Engine 值类型由与游戏无关的声明式 codec 注册表处理。首批支持
-`via.Int2`、`via.Uint2`、`via.Range`、`via.RangeI` 和 `via.Sphere`，同时覆盖标量与数组。
+定长 RE Engine 值类型由与游戏无关的声明式 codec 注册表处理。当前支持
+`via.Int2`、`via.Uint2`、`via.Range`、`via.RangeI`、`via.Sphere` 和 `via.KeyFrame`
+（同时覆盖标量与数组），以及匹配布局的 `via.AnimationCurve`、`via.AnimationCurve3D`
+原生 `LoopCount`。
 只有当前 il2cpp dump 精确验证其值类型父类、boxed size、成员类型和成员偏移，并且 schema
 中的原始类型与 payload size 也一致时，codec 才会启用。匹配的数据会导出为命名 JSON 对象，
 例如 `{"x": 10, "y": 20}` 或 `{"pos": [1.0, 2.0, 3.0], "r": 4.0}`。
-签名缺失或不匹配时会保守退回原有 raw 表示；旧版 raw 标量与数组 JSON 继续支持无损封回。
+布局信息缺失或不匹配时，标量和数组元素会以 `raw` 保留原始字节，供无损回封。
 
 部分现代文件会用有符号 `-1` 明确表示空 `Object` 引用；repack 会原样保留这个哨兵，同时继续
 拒绝其他不存在的实例 ID。超过一百万项的定长数组会紧凑保存为 `_raw_array_count` 和

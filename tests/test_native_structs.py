@@ -64,7 +64,7 @@ def make_field(codec, *, is_array=False):
         field_type=codec.schema_types[0],
         original_type=codec.il2cpp_type,
         size=codec.payload_size,
-        align=16 if codec.il2cpp_type == "via.Sphere" else 4,
+        align=16 if codec.il2cpp_type in {"via.Sphere", "via.KeyFrame"} else 4,
         is_array=is_array,
     )
 
@@ -80,7 +80,7 @@ class NativeStructHarness(
 
 
 class NativeStructTests(unittest.TestCase):
-    def test_registry_validates_all_five_layouts_with_or_without_flags(self):
+    def test_registry_validates_all_layouts_with_or_without_flags(self):
         for codec in NATIVE_STRUCT_CODECS:
             with self.subTest(codec=codec.codec_id, flags="present"):
                 item = collect_validated_native_struct_layout(
@@ -175,6 +175,18 @@ class NativeStructTests(unittest.TestCase):
             "via.Sphere": (
                 {"pos": [1.0, -2.0, 3.5], "r": 4.25},
                 struct.pack("<ffff", 1.0, -2.0, 3.5, 4.25),
+            ),
+            "via.KeyFrame": (
+                {
+                    "Value": 1.25,
+                    "CurveType": -9,
+                    "Time": 0.5,
+                    "InNormalY": 1.0,
+                    "InNormalX": -2.0,
+                    "OutNormalY": 3.0,
+                    "OutNormalX": -4.0,
+                },
+                bytes.fromhex("0000a03f f7ff 0038 003c 00c0 0042 00c4"),
             ),
         }
         layouts = validated_layouts()
@@ -305,6 +317,26 @@ class NativeStructTests(unittest.TestCase):
             "via.Sphere": [
                 {"pos": [1.0, 2.0, 3.0], "r": 4.0},
                 {"pos": [-1.0, -2.0, -3.0], "r": 5.0},
+            ],
+            "via.KeyFrame": [
+                {
+                    "Value": 1.25,
+                    "CurveType": 3,
+                    "Time": 0.5,
+                    "InNormalY": 1.0,
+                    "InNormalX": -2.0,
+                    "OutNormalY": 3.0,
+                    "OutNormalX": -4.0,
+                },
+                {
+                    "Value": -1.75,
+                    "CurveType": 0,
+                    "Time": 6.0,
+                    "InNormalY": -0.5,
+                    "InNormalX": 2.25,
+                    "OutNormalY": -1.5,
+                    "OutNormalX": 0.125,
+                },
             ],
         }
         harness = NativeStructHarness(validated_layouts())

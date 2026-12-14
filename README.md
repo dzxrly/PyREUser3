@@ -178,12 +178,57 @@ storage width and signedness, so signed Fixed IDs match their in-game runtime va
 Repack documents retain canonical unsigned Fixed prefixes for stable machine editing.
 Scalar flag enums are rendered as arrays of labels.
 
-### Bitset output in 0.9.0 (breaking change)
+### Breaking changes in 0.9.0 and 0.9.1
+
+Re-export affected JSON from the original `.user.3` files and update scripts
+that read or edit these fields. If you already use 0.9.0, only the curve
+changes below are new.
+
+#### KeyFrame and LoopCount (0.9.1)
+
+> `via.KeyFrame` is the RE Engine keyframe value type, and `LoopCount` is the
+> 4-byte loop-count field on `via.AnimationCurve` and `via.AnimationCurve3D`.
+> `Value` is the curve value (32-bit float). `CurveType` is the interpolation
+> mode, stored as a signed 16-bit integer even for unknown enum values.
+> `Time` and the incoming (`InNormalY`, `InNormalX`) and outgoing
+> (`OutNormalY`, `OutNormalX`) tangent components are 16-bit floats.
+> The binary layout is little-endian, with Y before X in each tangent.
+> `Count` and `High16` hold the low and high 16 bits of `LoopCount`,
+> respectively. Each accepts integers from 0 to 65535.
+
+In both `readable` and `repack`, each scalar keyframe or array element now
+exports as the object shown below. The schema must specify `type=KeyFrame`,
+`original_type=via.KeyFrame`, `size=16`, and `align=16`. PyREUser3 checks
+the layout against the matching `il2cpp_dump.json`. A layout mismatch or a
+non-finite float leaves the entire frame in `raw` form to preserve every bit.
+
+```json
+{
+  "Value": 1.5,
+  "CurveType": 2,
+  "Time": 0.25,
+  "InNormalY": 0.0,
+  "InNormalX": -1.0,
+  "OutNormalY": 0.0,
+  "OutNormalX": 1.0
+}
+```
+
+`readable` is read-only and rounds floats to four decimal places by default.
+Pass `round_floats=False` to `user3_to_json()` for full precision.
+To change a curve, edit the unrounded fields in `repack`
+and pass the complete document to `pack()`.
+
+On `via.AnimationCurve`, `via.AnimationCurve3D`, and their direct subclasses
+with matching layouts, `LoopCount` still occupies 4 bytes. A value such as
+`{"Count": 3, "High16": 0}` requires both fields when packing.
+When changing the loop count, modify only `Count` and preserve `High16`.
+
+#### Bitset output (0.9.0)
 
 PyREUser3 now leaves the interpretation of `ace.Bitset` and ``ace.Bitset`1<T>`` to
 the caller, even when `T` is a known enum. Ordinary enums, Fixed IDs and scalar
-flags keep their existing formats. Re-export old label-based Bitsets from the
-original `.user.3` files. The packer no longer accepts Bitset labels.
+flags keep their existing formats. The packer no longer accepts Bitset labels.
 
 > `_BitIndices` lists set bits in ascending order, starting at zero. Bit 0 is the
 > least significant bit of the first 32-bit word. Bit 32 starts the second word.
@@ -241,14 +286,16 @@ diagnostics but must be re-exported as v3 before packing because they do not rec
 the required layout metadata.
 
 Fixed-width RE Engine value types use a game-independent, declarative codec registry.
-The first supported codecs are `via.Int2`, `via.Uint2`, `via.Range`, `via.RangeI`,
-and `via.Sphere`, including scalar and array fields. A codec is enabled only when the
+Supported codecs currently include `via.Int2`, `via.Uint2`, `via.Range`, `via.RangeI`,
+`via.Sphere`, and `via.KeyFrame` (including scalar and array fields), alongside
+native `LoopCount` handling on matching `via.AnimationCurve` and
+`via.AnimationCurve3D` types. A codec is enabled only when the
 active il2cpp dump exactly validates the value type's parent, boxed size, member types,
 and member offsets, and the schema independently agrees on the original type and payload
 size. Matching values are exported as named JSON objects, for example
 `{"x": 10, "y": 20}` or `{"pos": [1.0, 2.0, 3.0], "r": 4.0}`.
-Any absent or mismatched signature fails closed to the existing raw representation;
-legacy raw scalar and array JSON remains accepted for lossless repacking.
+Missing or mismatched signatures leave scalars and array elements in `raw`
+form for lossless repacking.
 
 Modern files may use signed `-1` as an explicit null `Object` reference; repack
 preserves that sentinel while continuing to reject every other missing instance

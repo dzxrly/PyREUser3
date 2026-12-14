@@ -19,7 +19,9 @@ pip install pyreuser3
 - Automatic separation of the USR outer layout from the embedded RSZ header family;
   modern RSZ v4+ files preserve their original numeric version during repack.
 - il2cpp-validated readable codecs for `via.Int2`, `via.Uint2`, `via.Range`,
-  `via.RangeI`, and `via.Sphere`, with scalar/array round trips and raw fallback.
+  `via.RangeI`, `via.Sphere`, and `via.KeyFrame` (scalar and array), plus native
+  `LoopCount` on matching `via.AnimationCurve` and `via.AnimationCurve3D`, with
+  round trips and raw fallback.
 
 The published package intentionally does not include game resources, dumped game data, RE_RSZ templates,
 `il2cpp_dump.json`, or repository-specific helper scripts. You need to provide data files that match the target game and
@@ -35,7 +37,37 @@ with automatic file-signature invalidation and an explicit
 packer. Signed `-1` null object references are preserved. Very large fixed-width
 arrays normally use a compact raw payload. Bitset words always remain explicit.
 
-### Bitsets in 0.9.0 (breaking change)
+### Breaking changes in 0.9.0 and 0.9.1
+
+Re-export affected JSON from the original `.user.3` files and update scripts
+that read or edit these fields. If you already use 0.9.0, only the curve
+changes below are new.
+
+#### KeyFrame and LoopCount (0.9.1)
+
+> `Value` is a 32-bit float. `CurveType` is a signed 16-bit interpolation code
+> that preserves unknown values. `Time` and the incoming and outgoing tangent
+> components are 16-bit floats, stored Y before X. All values are little-endian.
+> `Count` and `High16` are the low and high halves of the 4-byte `LoopCount`
+> field. Each accepts integers from 0 to 65535.
+
+Each `via.KeyFrame` scalar or array element now exports as a JSON object.
+This requires `type=KeyFrame`, `original_type=via.KeyFrame`, `size=16`,
+`align=16`, and layout validation against the matching `il2cpp_dump.json`.
+Mismatched layouts and frames containing non-finite floats retain their raw bytes.
+
+```json
+{"Value": 1.5, "CurveType": 2, "Time": 0.25, "InNormalY": 0.0, "InNormalX": -1.0, "OutNormalY": 0.0, "OutNormalX": 1.0}
+```
+
+The read-only `readable` view rounds floats to four decimal places by default.
+Use `round_floats=False` with `user3_to_json()` for full precision. Edit the
+unrounded `repack` fields and pass the complete document to `pack()`.
+On matching `via.AnimationCurve` and `via.AnimationCurve3D` layouts, a loop
+count of three might appear as `{"Count": 3, "High16": 0}`. Edit only `Count`
+and preserve `High16`.
+
+#### Bitset output (0.9.0)
 
 > `_BitIndices` lists absolute set-bit positions in ascending order, starting at
 > the least significant bit of word zero. `_MaxElement` is the declared capacity.
@@ -45,7 +77,7 @@ PyREUser3 no longer maps `ace.Bitset` or ``ace.Bitset`1<T>`` to enum names.
 Read-only `readable` keeps the class wrapper, `_BitIndices`, `_MaxElement` and
 `_WordCount`, including bits beyond capacity. The `repack` instance keeps the
 original type and fields (`_Value` and `_MaxElement`), including trailing zero
-words. Re-export legacy Bitset labels from the original `.user.3` files.
+words. The packer no longer accepts Bitset labels.
 Ordinary enums, Fixed IDs and scalar flags are unchanged.
 
 ## Requirements
