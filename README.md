@@ -224,6 +224,12 @@ with matching layouts, `LoopCount` still occupies 4 bytes. A value such as
 `{"Count": 3, "High16": 0}` requires both fields when packing.
 When changing the loop count, modify only `Count` and preserve `High16`.
 
+Starting with 0.9.2, both `LoopCount` and numbered names such as
+`v5_LoopCount` use the same curve layout checks. JSON keys follow the
+selected schema exactly, including `Keys` or `v0_Keys` and unnamed slots
+such as `v2`. Use the same schema for export and packing. If the field
+names change, re-export the original `.user.3` files before editing.
+
 #### Bitset output (0.9.0)
 
 PyREUser3 now leaves the interpretation of `ace.Bitset` and ``ace.Bitset`1<T>`` to
