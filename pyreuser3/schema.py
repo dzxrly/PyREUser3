@@ -108,16 +108,17 @@ class ClassDef:
         name (str): Symbolic schema, class, field, or enum name being stored or looked up.
         crc (int): Schema CRC/hash value that identifies a class definition.
         fields (list[FieldDef]): Ordered or named field definitions associated with a class or instance.
+        parent (str | None): Direct base type for templates with expanded inherited fields.
     """
 
     name: str
     crc: int
     fields: list[FieldDef]
+    parent: str | None = None
 
 
 class TypeDB:
-    """Index RE_RSZ class definitions by hash, CRC, and name for parser and packer lookups.
-    """
+    """Index RE_RSZ class definitions by hash, CRC, and name for parser and packer lookups."""
 
     def __init__(self, classes: dict[int, ClassDef]):
         """Initialize TypeDB with validated configuration and state.
@@ -180,7 +181,10 @@ class TypeDB:
             # not corrupt subsequent parsing.
             crc = int(crc_raw, 16) if isinstance(crc_raw, str) else int(crc_raw)
             classes[class_hash] = ClassDef(
-                name=value.get("name", ""), crc=crc, fields=fields
+                name=value.get("name", ""),
+                crc=crc,
+                fields=fields,
+                parent=value.get("parent"),
             )
         return cls(classes)
 
@@ -205,6 +209,7 @@ class TypeDB:
                 name=base_class.name,
                 crc=BTABLE_ORDER_LIST_LEGACY_CRC,
                 fields=legacy_fields,
+                parent=base_class.parent,
             ),
         )
 
@@ -257,6 +262,7 @@ class TypeDB:
                             name=class_def.name,
                             crc=crc & 0xFFFFFFFF,
                             fields=class_def.fields,
+                            parent=class_def.parent,
                         ),
                     )
                 return class_hash, class_def
@@ -269,7 +275,9 @@ class TypeDB:
         """Return base classes and CRC-specific variants without duplicate objects."""
         out: list[ClassDef] = []
         seen: set[int] = set()
-        for class_def in list(self.classes.values()) + list(self.class_variants.values()):
+        for class_def in list(self.classes.values()) + list(
+            self.class_variants.values()
+        ):
             marker = id(class_def)
             if marker in seen:
                 continue

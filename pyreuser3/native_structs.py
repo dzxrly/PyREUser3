@@ -2,18 +2,19 @@
 
 The registry in this module is deliberately game-agnostic.  A codec is enabled only
 when the active il2cpp dump proves the expected value-type layout; schema matching then
-checks the original type name and byte width before binary data is decoded.
+checks the original type name, byte width, and any required alignment before decoding.
 """
 
 from __future__ import annotations
 
 import math
 import numbers
+import re
 import struct
 from dataclasses import dataclass
 from typing import Any
 
-from .schema import FieldDef
+from .schema import ClassDef, FieldDef
 
 
 class NativeStructValueError(ValueError):
@@ -49,6 +50,7 @@ class NativeStructCodec:
     layout_members: tuple[NativeLayoutMember, ...]
     binary_format: str
     json_members: tuple[NativeJsonMember, ...]
+    schema_alignment: int | None = None
 
     def descriptor(self) -> dict[str, Any]:
         """Return the canonical JSON-compatible validated-layout descriptor."""
@@ -134,6 +136,46 @@ NATIVE_STRUCT_CODECS: tuple[NativeStructCodec, ...] = (
         ),
         binary_format="<ffff",
         json_members=(NativeJsonMember("pos", 3), NativeJsonMember("r")),
+    ),
+    NativeStructCodec(
+        codec_id="via.KeyFrame.v1",
+        schema_types=("KeyFrame",),
+        il2cpp_type="via.KeyFrame",
+        payload_size=16,
+        boxed_size=0x20,
+        layout_members=(
+            NativeLayoutMember(
+                name="value",
+                type_name="System.Single",
+                offset=0,
+            ),
+            NativeLayoutMember(
+                name="time_type",
+                type_name="System.UInt32",
+                offset=4,
+            ),
+            NativeLayoutMember(
+                name="inNormal",
+                type_name="System.UInt32",
+                offset=8,
+            ),
+            NativeLayoutMember(
+                name="outNormal",
+                type_name="System.UInt32",
+                offset=12,
+            ),
+        ),
+        binary_format="<fheeeee",
+        json_members=(
+            NativeJsonMember(name="Value"),
+            NativeJsonMember(name="CurveType"),
+            NativeJsonMember(name="Time"),
+            NativeJsonMember(name="InNormalY"),
+            NativeJsonMember(name="InNormalX"),
+            NativeJsonMember(name="OutNormalY"),
+            NativeJsonMember(name="OutNormalX"),
+        ),
+        schema_alignment=16,
     ),
 )
 
@@ -260,7 +302,7 @@ def normalize_native_struct_layouts(raw: Any) -> dict[str, dict[str, Any]]:
 
 
 def registered_native_struct_codec(field: FieldDef) -> NativeStructCodec | None:
-    """Resolve a declared codec from an exact schema type/name/size signature."""
+    """Resolve a declared codec from its required schema signature."""
 
     codec = _CODECS_BY_SCHEMA_TYPE.get(field.field_type)
     if codec is None:
@@ -268,6 +310,8 @@ def registered_native_struct_codec(field: FieldDef) -> NativeStructCodec | None:
     if field.original_type != codec.il2cpp_type:
         return None
     if field.size != codec.payload_size:
+        return None
+    if codec.schema_alignment is not None and field.align != codec.schema_alignment:
         return None
     return codec
 
@@ -283,6 +327,45 @@ def resolve_native_struct_codec(
     if validated_layouts.get(codec.il2cpp_type) != codec.descriptor():
         return None
     return codec
+
+
+def is_curve_loop_count(
+    field: FieldDef, owner_class: ClassDef | None, validated_layouts: Any
+) -> bool:
+    """Identify a four-byte LoopCount slot on the observed native curve layouts."""
+
+    if (
+        owner_class is None
+        or field.field_type != "Data"
+        or field.original_type != ""
+        or field.is_array
+        or field.size != 4
+        or field.align != 4
+        or not re.fullmatch(
+            pattern=r"v[0-9]+_LoopCount",
+            string=field.name,
+        )
+    ):
+        return False
+
+    # Full templates also expose these slots on direct subclasses.
+    types = (owner_class.name, owner_class.parent)
+    if "via.AnimationCurve3D" in types:
+        expected_arrays = 3
+    elif "via.AnimationCurve" in types:
+        expected_arrays = 1
+    else:
+        return False
+    return expected_arrays == sum(
+        member.is_array
+        and member.field_type == "KeyFrame"
+        and resolve_native_struct_codec(
+            field=member,
+            validated_layouts=validated_layouts,
+        )
+        is not None
+        for member in owner_class.fields
+    )
 
 
 def decode_native_struct(codec: NativeStructCodec, payload: bytes) -> dict[str, Any]:

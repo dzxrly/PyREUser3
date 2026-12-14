@@ -573,6 +573,10 @@ class PackerWriterMixin:
             raise PackError(
                 f"native structure {field_def.name!r} was not validated during planning"
             )
+        if t in {"Data", "KeyFrame"} and isinstance(value, dict):
+            raise PackError(
+                f"opaque field {field_def.name!r} requires a raw hex payload"
+            )
         # Follow schema field layout exactly so alignment, padding, and unknown data
         # remain binary-compatible.
         writer.write(b"\x00" * max(field_def.size, 0))

@@ -6,6 +6,7 @@ This module owns schema-shaped value preparation.  Instance-table planning stays
 
 from __future__ import annotations
 
+import struct
 from typing import Any
 
 from .models import (
@@ -20,6 +21,7 @@ from ..native_structs import (
     NativeStructCodec,
     NativeStructValueError,
     encode_native_struct,
+    is_curve_loop_count,
     registered_native_struct_codec,
     resolve_native_struct_codec,
 )
@@ -56,6 +58,31 @@ class PackerValueMixin:
         )
         for field_def in class_def.fields:
             key = field_def.name or "unnamed"
+            if is_curve_loop_count(
+                field=field_def,
+                owner_class=class_def,
+                validated_layouts=getattr(self, "native_struct_layouts", {}),
+            ):
+                loop_count = raw_fields.get(key)
+                if (
+                    not isinstance(loop_count, dict)
+                    or set(loop_count) != {"Count", "High16"}
+                    or any(
+                        type(part) is not int or not 0 <= part <= 0xFFFF
+                        for part in loop_count.values()
+                    )
+                ):
+                    raise PackError(
+                        f"{class_def.name} {key} requires Count and High16 "
+                        "integers in [0, 65535]"
+                    )
+                payload = struct.pack(
+                    "<HH",
+                    loop_count["Count"],
+                    loop_count["High16"],
+                )
+                prepared[key] = {"raw": payload.hex()}
+                continue
             raw_value = raw_fields.get(key, self._default_value(field_def))
             if bitset:
                 if key == "_Value" and not isinstance(raw_value, list):
@@ -111,6 +138,8 @@ class PackerValueMixin:
                 "_raw_array_count" in raw_value or "_raw_array_hex" in raw_value
             ):
                 return self._prepare_raw_array(field_def, raw_value)
+            if field_def.field_type == "KeyFrame" and not isinstance(raw_value, list):
+                raise PackError(f"KeyFrame array {field_def.name!r} must be a list")
             items = raw_value if isinstance(raw_value, list) else []
             non_array = FieldDef(
                 name=field_def.name,
