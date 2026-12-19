@@ -13,8 +13,8 @@ from pathlib import Path
 from typing import Any
 
 from ..core import ENUM_UNUSED_KEY, normalize_enum_storage_type
+from ..enum_codec import normalize_integer_for_storage
 from ..native_structs import collect_validated_native_struct_layout
-
 
 _FIXED_ENUM_RE = re.compile(r"[A-Za-z0-9_.+]+_Fixed")
 _PROPERTY_METHOD_RE = re.compile(r"^(?:get|set)_(?P<name>.+?)(?:\d+)?$")
@@ -276,6 +276,7 @@ class ExporterEnumSourceMixin:
         if not isinstance(fields_obj, dict):
             return
 
+        storage_type = cls._extract_enum_underlying_type(obj=obj)
         values: dict[str, int] = {}
         for field_name, field_info in fields_obj.items():
             if not isinstance(field_name, str) or field_name == ENUM_UNUSED_KEY:
@@ -284,7 +285,10 @@ class ExporterEnumSourceMixin:
                 continue
             default = cls._parse_enum_default(field_info.get("default"))
             if default is not None:
-                values[field_name] = default
+                values[field_name] = normalize_integer_for_storage(
+                    value=default,
+                    storage_type=storage_type,
+                )
         if values:
             enums_internal[class_name] = values
 

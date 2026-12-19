@@ -9,13 +9,11 @@ from __future__ import annotations
 import re
 from typing import Any
 
-
 ENUM_LABEL_RE = re.compile(r"^\[(-?\d+)\]\s*(.*)$")
 
 
 def normalize_integer_for_storage(value: int, storage_type: str | None) -> int:
     """Normalize an integer according to an enum's declared storage width/sign."""
-    storage = storage_type or "S32"
     widths = {
         "S8": (8, True),
         "U8": (8, False),
@@ -26,7 +24,9 @@ def normalize_integer_for_storage(value: int, storage_type: str | None) -> int:
         "S64": (64, True),
         "U64": (64, False),
     }
-    bits, signed = widths.get(storage, (32, True))
+    if storage_type not in widths:
+        return value
+    bits, signed = widths[storage_type]
     mask = (1 << bits) - 1
     normalized = int(value) & mask
     if signed and normalized >= 1 << (bits - 1):
@@ -58,15 +58,11 @@ def enum_member_for_value(
     value_map = enum_lookup.get(enum_type)
     if not value_map:
         return None
-    storage = (enum_underlying_types or {}).get(enum_type, "S32")
-    target = normalize_integer_for_storage(value, storage)
-    direct = value_map.get(value)
-    if direct is not None and normalize_integer_for_storage(direct[1], storage) == target:
-        return direct
-    for member_name, raw_value in value_map.values():
-        if normalize_integer_for_storage(raw_value, storage) == target:
-            return member_name, raw_value
-    return None
+    target = normalize_integer_for_storage(
+        value=value,
+        storage_type=(enum_underlying_types or {}).get(enum_type),
+    )
+    return value_map.get(target)
 
 
 def is_probable_flags_enum(
@@ -126,7 +122,10 @@ def decode_flags(
     bit_index = 0
     while remaining:
         if remaining & 1:
-            unknown_value = 1 << bit_index
+            unknown_value = normalize_integer_for_storage(
+                value=1 << bit_index,
+                storage_type=(enum_underlying_types or {}).get(enum_type),
+            )
             labels.append(f"[{unknown_value}] <unknown>")
         remaining >>= 1
         bit_index += 1

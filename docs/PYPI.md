@@ -37,6 +37,16 @@ with automatic file-signature invalidation and an explicit
 packer. Signed `-1` null object references are preserved. Very large fixed-width
 arrays normally use a compact raw payload. Bitset words always remain explicit.
 
+### Breaking change in 0.10.0
+
+`Enums_Internal.json`, `readable` and `repack` now use each enum's declared width
+and signedness, including `_Fixed` IDs. For example, `0xB6EA5200` is `-1226157568`
+for a signed 32-bit enum and `3068809728` for an unsigned 32-bit enum. If the
+underlying type is missing or unrecognized, the original integer is preserved.
+
+Re-export the enum table and affected JSON files together. Update scripts that
+match IDs by number. Packing preserves the original bit pattern.
+
 ### Breaking changes from 0.8.1 to 0.9.x
 
 Use an updated RSZ_Generator schema for the target game version with canonical

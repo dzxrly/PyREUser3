@@ -82,11 +82,11 @@ class ExporterEnumSourceMixinTests(unittest.TestCase):
             {"_StageID_Fixed": "[3068809728] ST101"},
         )
 
-    def test_postprocess_displays_signed_runtime_fixed_id(self):
+    def test_signed_fixed_id_matches_in_readable_and_repack(self):
         postprocessor = EnumPostprocessor()
         fixed_type = "app.FieldDef.STAGE_Fixed"
         postprocessor.enum_lookup[fixed_type] = {
-            3068809728: ("ST101", 3068809728),
+            -1226157568: ("ST101", -1226157568),
         }
         postprocessor.enum_underlying_types[fixed_type] = "S32"
         postprocessor.class_field_fixed_types = {
@@ -95,35 +95,16 @@ class ExporterEnumSourceMixinTests(unittest.TestCase):
             }
         }
 
-        self.assertEqual(
-            postprocessor._postprocess_enum_nodes(
-                {"_StageID_Fixed": -1226157568},
-                current_class="app.user_data.GrassCullingSetting.cStageData",
-            ),
-            {"_StageID_Fixed": "[-1226157568] ST101"},
-        )
-
-    def test_repack_keeps_canonical_unsigned_fixed_id(self):
-        postprocessor = EnumPostprocessor()
-        fixed_type = "app.FieldDef.STAGE_Fixed"
-        postprocessor.enum_lookup[fixed_type] = {
-            3068809728: ("ST101", 3068809728),
-        }
-        postprocessor.enum_underlying_types[fixed_type] = "S32"
-        postprocessor.class_field_fixed_types = {
-            "app.user_data.GrassCullingSetting.cStageData": {
-                "_StageID_Fixed": fixed_type,
-            }
-        }
-
-        self.assertEqual(
-            postprocessor._postprocess_enum_nodes(
-                {"_StageID_Fixed": -1226157568},
-                current_class="app.user_data.GrassCullingSetting.cStageData",
-                output_mode="repack",
-            ),
-            {"_StageID_Fixed": "[3068809728] ST101"},
-        )
+        for mode in ("readable", "repack"):
+            with self.subTest(mode=mode):
+                self.assertEqual(
+                    first=postprocessor._postprocess_enum_nodes(
+                        value={"_StageID_Fixed": 3068809728},
+                        current_class="app.user_data.GrassCullingSetting.cStageData",
+                        output_mode=mode,
+                    ),
+                    second={"_StageID_Fixed": "[-1226157568] ST101"},
+                )
 
     def test_unsigned_fixed_type_keeps_unknown_value_as_structured_label(self):
         postprocessor = EnumPostprocessor()
@@ -159,7 +140,17 @@ class ExporterEnumSourceMixinTests(unittest.TestCase):
                     "value__": {"type": "System.Int32"},
                     "None": {"default": 0},
                     "Enabled": {"default": "0x1"},
+                    "High": {"default": 3068809728},
                 },
+            },
+            "app.Unsigned": {
+                "parent": "System.Enum",
+                "fields": {"High": {"default": -1226157568}},
+                "reflection_properties": {"value__": {"type": "System.UInt32"}},
+            },
+            "app.Untyped": {
+                "parent": "System.Enum",
+                "fields": {"High": {"default": 3068809728}},
             },
             "app.Broken_Fixed": {
                 "parent": "System.Enum",
@@ -168,7 +159,11 @@ class ExporterEnumSourceMixinTests(unittest.TestCase):
 
         self.assertEqual(
             ExporterEnumSourceMixin.export_enums_internal(dump),
-            {"app.Mode_Fixed": {"None": 0, "Enabled": 1}},
+            {
+                "app.Mode_Fixed": {"None": 0, "Enabled": 1, "High": -1226157568},
+                "app.Unsigned": {"High": 3068809728},
+                "app.Untyped": {"High": 3068809728},
+            },
         )
 
     def test_export_enum_context_uses_non_rsz_metadata(self):
