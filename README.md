@@ -173,10 +173,17 @@ Use `json_format="readable"` for the same shape produced by `export_file()`. Thi
 shape is read-only. Use `json_format="repack"` for the full document accepted by
 `pack()`; the packer rejects readable JSON.
 
-Readable enum fields are rendered as `[numeric] Name` labels using the enum's actual
-storage width and signedness, so signed Fixed IDs match their in-game runtime values.
-Repack documents retain canonical unsigned Fixed prefixes for stable machine editing.
-Scalar flag enums are rendered as arrays of labels.
+Enum fields use `[numeric] Name` labels. Scalar flags can expand to arrays of labels.
+
+### Breaking change in 0.10.0
+
+`Enums_Internal.json`, `readable` and `repack` now use each enum's declared width
+and signedness, including `_Fixed` IDs. For example, `0xB6EA5200` is `-1226157568`
+for a signed 32-bit enum and `3068809728` for an unsigned 32-bit enum. If the
+underlying type is missing or unrecognized, the original integer is preserved.
+
+Re-export the enum table and affected JSON files together. Update scripts that
+match IDs by number. Packing preserves the original bit pattern.
 
 ### Breaking changes from 0.8.1 to 0.9.x
 

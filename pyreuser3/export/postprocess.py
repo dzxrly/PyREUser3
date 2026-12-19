@@ -72,8 +72,6 @@ class ExporterPostprocessMixin:
         self,
         fixed_enum_type: str,
         value: int,
-        *,
-        runtime_signedness: bool = True,
     ) -> Any:
         """Format enum value.
 
@@ -90,64 +88,36 @@ class ExporterPostprocessMixin:
         Returns:
             Any: Normalized value ready for the next parse, export, post-processing, or pack step.
         """
-        if not fixed_enum_type or not self.enum_lookup:
+        if fixed_enum_type not in self.enum_lookup:
             return value
-        value_map = self.enum_lookup.get(fixed_enum_type)
-        if value_map is None:
-            return value
+        underlying_types = getattr(self, "enum_underlying_types", {})
         matched = enum_member_for_value(
-            self.enum_lookup,
-            fixed_enum_type,
-            value,
-            getattr(self, "enum_underlying_types", {}),
+            enum_lookup=self.enum_lookup,
+            enum_type=fixed_enum_type,
+            value=value,
+            enum_underlying_types=underlying_types,
         )
         if matched is not None:
             member_name, fixed_value = matched
             return self._id_formatter(
-                member_name,
-                self._normalize_enum_display_value(
-                    fixed_enum_type,
-                    fixed_value,
-                    runtime_signedness=runtime_signedness,
-                ),
+                key=member_name,
+                value=fixed_value,
             )
         if fixed_enum_type in getattr(self, "enum_flags", set()):
             return decode_flags(
-                self.enum_lookup,
-                fixed_enum_type,
-                value,
-                getattr(self, "enum_underlying_types", {}),
+                enum_lookup=self.enum_lookup,
+                enum_type=fixed_enum_type,
+                value=value,
+                enum_underlying_types=underlying_types,
             )
         if not fixed_enum_type.endswith("_Fixed"):
             return value
         return self._id_formatter(
-            "<unknown>",
-            self._normalize_enum_display_value(
-                fixed_enum_type,
-                value,
-                runtime_signedness=runtime_signedness,
+            key="<unknown>",
+            value=normalize_integer_for_storage(
+                value=value,
+                storage_type=underlying_types.get(fixed_enum_type),
             ),
-        )
-
-    def _normalize_enum_display_value(
-        self,
-        enum_type: str,
-        value: int,
-        *,
-        runtime_signedness: bool,
-    ) -> int:
-        """Normalize IDs to the integer domain exposed by the runtime enum."""
-        storage_type = getattr(self, "enum_underlying_types", {}).get(enum_type)
-        if (
-            not runtime_signedness
-            and enum_type.endswith("_Fixed")
-            and storage_type in {"S8", "S16", "S32", "S64"}
-        ):
-            storage_type = f"U{storage_type[1:]}"
-        return (
-            normalize_integer_for_storage(value, storage_type)
-            if storage_type is not None
-            else value
         )
 
     @staticmethod
@@ -414,9 +384,8 @@ class ExporterPostprocessMixin:
             # Register enum values through the shared lookup tables so readable labels
             # and numeric packing stay reversible.
             return self._format_enum_value(
-                scalar_enum_hint,
-                value,
-                runtime_signedness=output_mode != "repack",
+                fixed_enum_type=scalar_enum_hint,
+                value=value,
             )
         return value
 
