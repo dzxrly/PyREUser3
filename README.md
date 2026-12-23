@@ -80,7 +80,7 @@ pyreuser3 pack \
 
 The `-p/--il2cpp-dump-path` option is required for export and optional for pack. Pass it
 during pack when enum names or readable native structures need to be resolved back to
-binary values. Legacy `{"raw": "..."}` structure values remain packable without it.
+binary values. Raw structure values such as `{"raw": "..."}` can be packed without it.
 
 Probe a file or directory without loading game metadata:
 
@@ -175,22 +175,43 @@ shape is read-only. Use `json_format="repack"` for the full document accepted by
 
 Enum fields use `[numeric] Name` labels. Scalar flags can expand to arrays of labels.
 
-### Breaking change in 0.10.0
+### Breaking changes from 0.8.1 to 0.10.x
+
+Use an updated RSZ_Generator schema for the target game version with canonical
+field names such as `Keys`, `LoopCount`, and `RequestSetIndex`. Re-export
+`Enums_Internal.json` and the affected JSON files from the original game data.
+Use the same schema for export and packing.
+
+#### Repack format and empty strings
+
+> `_format` identifies the repack JSON format and `_version` is its numeric
+> version. For `String` and `Resource`, the binary length counts 16-bit Unicode
+> (UTF-16) code units, including any trailing terminator.
+
+The packer requires `"_format": "re_user3_pack_v4"` and `"_version": 4`.
+Keep both layout identifiers, `_layout.usr` and `_layout.rsz_header`, as exported.
+Earlier exports collapsed both empty encodings into `""`. Re-export each original
+`.user.3` file to recover the distinction, then reapply your edits.
+
+| Stored value | `readable` | `repack` |
+| --- | --- | --- |
+| Zero code units | `""` | `null` |
+| One terminator | `""` | `""` |
+| Text followed by a terminator | `"abc"` | `"abc"` |
+
+This applies to each scalar and array element. In Python, `read_len_utf16()`
+returns `None` for zero length, which becomes JSON `null` in `repack`.
+Replace either empty value with a string to enter text. Register new
+`Resource` paths in `_usr.resources`.
+
+#### Enum values and fixed IDs
 
 `Enums_Internal.json`, `readable` and `repack` now use each enum's declared width
 and signedness, including `_Fixed` IDs. For example, `0xB6EA5200` is `-1226157568`
 for a signed 32-bit enum and `3068809728` for an unsigned 32-bit enum. If the
 underlying type is missing or unrecognized, the original integer is preserved.
 
-Re-export the enum table and affected JSON files together. Update scripts that
-match IDs by number. Packing preserves the original bit pattern.
-
-### Breaking changes from 0.8.1 to 0.9.x
-
-Use an updated RSZ_Generator schema for the target game version with canonical
-field names such as `Keys`, `LoopCount`, and `RequestSetIndex`. Re-export affected
-JSON from the original `.user.3` files, update scripts for the field names and
-value formats below, and use the same schema when packing.
+Update scripts that match IDs by number. Packing preserves the original bit pattern.
 
 #### KeyFrame and LoopCount
 
@@ -238,8 +259,11 @@ follow the selected schema, including unresolved placeholders such as `v2`.
 #### Bitset output
 
 PyREUser3 now leaves the interpretation of `ace.Bitset` and ``ace.Bitset`1<T>`` to
-the caller, even when `T` is a known enum. Ordinary enums, Fixed IDs and scalar
-flags keep their existing formats. The packer no longer accepts Bitset labels.
+the caller, even when `T` is a known enum. The packer no longer accepts Bitset labels.
+
+The enum context no longer contains `bitset_rules`. Scripts that imported
+`generic_arguments`, `bitset_enum_type`, `decode_bitset`, or `encode_bitset`
+from `pyreuser3.enum_codec` must now interpret the bit positions themselves.
 
 > `_BitIndices` lists set bits in ascending order, starting at zero. Bit 0 is the
 > least significant bit of the first 32-bit word. Bit 32 starts the second word.
@@ -280,7 +304,7 @@ Only the full `repack` document can be packed.
 ### Repack layout
 
 Repack exports use
-`re_user3_pack_v3`, which records the independently detected USR outer layout, RSZ
+`re_user3_pack_v4`, which records the independently detected USR outer layout, RSZ
 header family, and numeric RSZ version while preserving resource and userdata
 dependency tables. Layout candidates and their read/repack capability status are
 declared in `pyreuser3/usr_layouts.py`; RSZ field definitions still come from the
@@ -292,9 +316,7 @@ positions. Readable export accepts alignment-only deviations, and the probe API
 reports them as structured warnings. Repack export records the same diagnostics in
 `_warnings` and blocks packing through `_unsupported` until the layout is verified.
 Experimental physical H28 and legacy RSZ v3 candidates are read-only until real
-fixtures validate byte-for-byte repacking. V1 and v2 documents are recognized for
-diagnostics but must be re-exported as v3 before packing because they do not record
-the required layout metadata.
+fixtures validate byte-for-byte repacking.
 
 Fixed-width RE Engine value types use a game-independent, declarative codec registry.
 Supported codecs currently include `via.Int2`, `via.Uint2`, `via.Range`, `via.RangeI`,

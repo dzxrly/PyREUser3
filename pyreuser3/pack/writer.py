@@ -510,13 +510,13 @@ class PackerWriterMixin:
             writer.write_struct("<i", ref_id)
             return
         if t in {"String", "Resource"}:
-            # Decode strings and GUID-like values conservatively so invalid data does
-            # not corrupt subsequent parsing.
-            writer.align(4)
-            if value is None or value == "":
+            writer.align(alignment=4)
+            if value is None:
                 writer.write_struct("<I", 0)
                 return
-            raw = f"{value or ''}\x00".encode("utf-16-le")
+            if not isinstance(value, str):
+                raise PackError(f"{field_def.name!r} expects a string or null")
+            raw = (value + "\x00").encode(encoding="utf-16-le")
             writer.write_struct("<I", len(raw) // 2)
             writer.write(raw)
             return

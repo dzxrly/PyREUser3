@@ -322,11 +322,11 @@ class PackerValueMixin:
             return False
         if field_def.field_type in {"F32", "F64"}:
             return 0.0
-        if field_def.field_type in {"String", "Resource", "C8", "RuntimeType"}:
+        if field_def.field_type in {"C8", "RuntimeType"}:
             return ""
         if field_def.field_type in {"Guid", "GameObjectRef", "Uri"}:
             return "00000000-0000-0000-0000-000000000000"
-        if field_def.field_type in {"Object", "UserData"}:
+        if field_def.field_type in {"Object", "UserData", "String", "Resource"}:
             return None
         if field_def.field_type in {
             "Float2",

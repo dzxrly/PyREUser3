@@ -23,45 +23,19 @@ from .models import (
     PackError,
 )
 from .values import PackerValueMixin
-from ..core import PACK_JSON_FORMATS
 from ..schema import ClassDef
 
 
 class PackerPlanMixin(PackerValueMixin):
     """Plan packable RSZ instances from a full repack-format JSON document."""
 
-    def _is_pack_document(self, data: Any) -> bool:
-        """Return whether the input is pack document.
-
-        The method validates JSON shape before mutating instance plans so invalid edits fail
-        early with actionable errors.
-
-        Args:
-            data (Any): JSON tree or binary payload consumed by this conversion step.
-
-        Returns:
-            bool: True when the inspected value matches the expected schema or metadata pattern; otherwise False.
-        """
-        return (
-            isinstance(data, dict)
-            and data.get("_format") in PACK_JSON_FORMATS
-            and isinstance(data.get("_instances"), dict)
-        )
-
     def _plan_repack_input(self, data: Any) -> list[int]:
-        """Reject readable JSON and plan the only supported pack input shape."""
-
-        if not self._is_pack_document(data):
-            raise PackError(
-                "packing requires repack JSON; readable JSON is read-only"
-            )
-        return self._plan_pack_document(data)
-
-    def _plan_pack_document(self, data: dict[str, Any]) -> list[int]:
         """Validate one repack document and commit its binary-writing plan."""
 
+        if not isinstance(data, dict) or "_format" not in data:
+            raise PackError("packing requires repack JSON; readable JSON is read-only")
         self._reject_unsupported_sections(data)
-        container = parse_repack_container(data)
+        container = parse_repack_container(data=data)
         instances_raw = data.get("_instances")
         if not isinstance(instances_raw, dict):
             raise PackError("pack JSON must contain an _instances object")

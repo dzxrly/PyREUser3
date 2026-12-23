@@ -335,34 +335,17 @@ RSZ_HEADER_LAYOUTS_BY_ID = {
     layout.identifier: layout for layout in RSZ_HEADER_LAYOUTS
 }
 
-# Compatibility with repack v3 files emitted by PyREUser3 0.7.0 before the outer
-# and embedded layouts were separated.
-USR_LAYOUT_ALIASES = {
-    "usr3_h30_abs_utf16z_rsz16": USR_H30_ABSOLUTE_UTF16Z.identifier,
-}
-
 DEFAULT_USR_LAYOUT_ID = USR_H30_ABSOLUTE_UTF16Z.identifier
 DEFAULT_RSZ_HEADER_LAYOUT_ID = RSZ_V4_PLUS.identifier
 
 
 def get_usr_layout(identifier: str) -> UsrLayoutCandidate | None:
-    """Return a registered outer layout, accepting stable legacy aliases."""
+    """Return one registered outer layout."""
 
-    canonical = USR_LAYOUT_ALIASES.get(identifier, identifier)
-    return USR_LAYOUTS_BY_ID.get(canonical)
+    return USR_LAYOUTS_BY_ID.get(identifier)
 
 
 def get_rsz_header_layout(identifier: str) -> RszHeaderLayout | None:
     """Return one registered embedded RSZ header family."""
 
     return RSZ_HEADER_LAYOUTS_BY_ID.get(identifier)
-
-
-def rsz_header_layouts_for_version(version: int) -> tuple[RszHeaderLayout, ...]:
-    """Return readable RSZ header families compatible with a numeric version."""
-
-    return tuple(
-        layout
-        for layout in RSZ_HEADER_LAYOUTS
-        if layout.read_supported and layout.supports_version(version)
-    )
