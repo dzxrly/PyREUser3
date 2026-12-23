@@ -83,7 +83,7 @@ pyreuser3 pack \
 
 - `export` 时 `-p/--il2cpp-dump-path` 是必填项，用于生成可读枚举标签；
 - `pack` 时 `-p/--il2cpp-dump-path` 是可选项；如果 JSON 中包含枚举名称或可读原生结构，
-  需要传入。旧版 `{"raw": "..."}` 结构值无需 il2cpp 仍可封回；
+  需要传入。以 `{"raw": "..."}` 保存的原始结构字节可直接封回。
 - `-s/--schema-path` 必须指向具体 schema JSON 文件，不应传目录；
 - `-i`、`-j` 都可以传单个文件或目录，目录会递归处理。
 
@@ -198,19 +198,38 @@ repack_data = converter.user3_to_json(
 
 枚举字段使用 `[数值] 名称` 标签，标量位标志枚举可展开为标签数组。
 
-### 0.10.0 的破坏性变更
+### 从 0.8.1 升级到 0.10.x 的破坏性变更
+
+请使用 RSZ_Generator 为目标游戏版本生成的更新模板，采用 `Keys`、`LoopCount`、
+`RequestSetIndex` 等规范字段名。请从原始游戏数据重新导出 `Enums_Internal.json` 和
+受影响的 JSON 文件，导出和回封时使用同一份模板。
+
+#### 回包格式与空字符串
+
+> `_format` 标识回包 JSON 的格式，`_version` 是对应的版本号。`String` 和 `Resource`
+> 的二进制长度按 16 位 Unicode 转换格式（UTF-16）的码元计数，末尾的终止符也计入长度。
+
+回封器要求 `"_format": "re_user3_pack_v4"` 和 `"_version": 4`，并要求保留导出文件中的
+`_layout.usr` 和 `_layout.rsz_header` 两个布局标识。旧版 JSON 将两种空字符串都保存为
+`""`。请从原始 `.user.3` 重新导出以恢复这一区别，再应用已有编辑。
+
+| 二进制存储形式 | 可读 JSON（`readable`） | 回包 JSON（`repack`） |
+| --- | --- | --- |
+| 长度为 0 | `""` | `null` |
+| 仅含一个终止符 | `""` | `""` |
+| 文本及末尾终止符 | `"abc"` | `"abc"` |
+
+每个标量和数组元素都遵循上表。Python 函数 `read_len_utf16()` 在长度为 0 时返回
+`None`，对应回包 JSON 中的 `null`。
+将任一种空值直接替换为字符串即可写入文本。新增的 `Resource` 路径还需登记到 `_usr.resources`。
+
+#### 枚举值与固定 ID
 
 `Enums_Internal.json`、`readable` 和 `repack` 现在都按枚举底层类型声明的位宽和符号解释数值。
 例如，同一位模式 `0xB6EA5200` 在有符号 32 位枚举中为 `-1226157568`，在无符号 32 位
 枚举中为 `3068809728`。`_Fixed` 也遵循此规则。缺少可识别的声明时保留原始整数。
 
-请重新导出枚举表和受影响的 JSON，更新按数值关联数据的脚本。回封时保留原始位模式。
-
-### 从 0.8.1 升级到 0.9.x 的破坏性变更
-
-请使用 RSZ_Generator 为目标游戏版本生成的更新模板，采用 `Keys`、`LoopCount`、
-`RequestSetIndex` 等规范字段名。用同一份模板从原始 `.user.3` 文件重新导出受影响的 JSON
-并回封，同时按下文的字段名和值格式更新相关脚本。
+请更新按数值关联数据的脚本。回封时保留原始位模式。
 
 #### 关键帧与循环次数
 
@@ -252,8 +271,11 @@ repack_data = converter.user3_to_json(
 #### Bitset 输出
 
 PyREUser3 不再为 `ace.Bitset` 或 ``ace.Bitset`1<T>`` 推断名称。即使 `T` 是已知枚举，
-位下标的业务含义也交给下游解释。普通枚举、固定 ID 和标量 Flags 的格式不变。
-回封器不再接受旧版 Bitset 标签。
+位下标的业务含义也交给下游解释。回封器不再接受旧版 Bitset 标签。
+
+枚举上下文已移除 `bitset_rules`。此前从 `pyreuser3.enum_codec` 导入
+`generic_arguments`、`bitset_enum_type`、`decode_bitset` 或 `encode_bitset` 的脚本，
+需要自行处理位下标与业务名称的对应关系。
 
 > `_BitIndices` 从零开始，按升序列出所有置位的绝对下标。第一个 32 位字的最低位
 > 是第 0 位，第二个字从第 32 位开始。`_MaxElement` 记录声明容量，超出容量的置位也会保留。
@@ -290,7 +312,7 @@ PyREUser3 不再为 `ace.Bitset` 或 ``ace.Bitset`1<T>`` 推断名称。即使 `
 
 ### 回封文档布局
 
-新的 repack 文档格式为 `re_user3_pack_v3`，它会分别记录自动探测到的
+回包文档 `re_user3_pack_v4` 分别记录自动探测到的
 USR 外层布局、RSZ 头族和文件中的真实 RSZ 版本，并保留 resource 与 userdata 依赖表。布局
 候选及其读取/回封能力状态集中声明在 `pyreuser3/usr_layouts.py`，RSZ 字段定义仍来自传入的
 REFramework 兼容模板。已验证的现代头族接受通过完整结构校验的 RSZ v4+ 文件，并原样保留
@@ -298,8 +320,7 @@ REFramework 兼容模板。已验证的现代头族接受通过完整结构校�
 与 data 的目标位置按整个文件的绝对 16 字节边界对齐。readable 导出会接受仅对齐偏差，probe
 API 则把它们报告为结构化警告；repack 导出会把同一诊断写入 `_warnings`，并通过
 `_unsupported` 阻止未经验证的布局被封回。实验性的物理 H28 与 legacy RSZ v3 候选暂时只读，
-获得真实样本并完成逐字节回封验证后才能启用 repack。v1 和 v2 文档仍可识别以便诊断，但由于
-缺少必要的布局元数据，封回前必须从源文件重新导出为 v3。
+获得真实样本并完成逐字节回封验证后才能启用 repack。
 
 定长 RE Engine 值类型由与游戏无关的声明式 codec 注册表处理。当前支持
 `via.Int2`、`via.Uint2`、`via.Range`、`via.RangeI`、`via.Sphere` 和 `via.KeyFrame`

@@ -5,7 +5,13 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
-from pyreuser3.core import PACK_JSON_FORMAT, ParseError, RSZ_MAGIC, USR_MAGIC
+from pyreuser3.core import (
+    PACK_JSON_FORMAT,
+    PACK_JSON_VERSION,
+    ParseError,
+    RSZ_MAGIC,
+    USR_MAGIC,
+)
 from pyreuser3.export.fields import ExporterFieldParserMixin
 from pyreuser3.export.postprocess import ExporterPostprocessMixin
 from pyreuser3.export.tree import ExporterTreeMixin
@@ -92,14 +98,13 @@ def make_repack_document(
 ):
     layout = {
         "usr": usr_layout_id,
+        "rsz_header": rsz_header_layout_id,
         "rsz_version": rsz_version,
         "rsz_reserved": 0,
     }
-    if rsz_header_layout_id is not None:
-        layout["rsz_header"] = rsz_header_layout_id
     return {
         "_format": PACK_JSON_FORMAT,
-        "_version": 3,
+        "_version": PACK_JSON_VERSION,
         "_layout": layout,
         "_usr": {
             "header_padding_hex": header_padding_hex,
@@ -515,7 +520,7 @@ class UsrContainerTests(unittest.TestCase):
                             "_class": TEST_CLASS_NAME,
                             "_hash": f"0x{TEST_CLASS_HASH:08x}",
                             "_crc": f"0x{TEST_CLASS_CRC:08x}",
-                            "fields": {"dependency": "", "label": ""},
+                            "fields": {"dependency": None, "label": ""},
                         },
                     },
                     roots=[1],
@@ -532,6 +537,7 @@ class UsrContainerTests(unittest.TestCase):
                     exporter = ContainerExporter(
                         self.typedb, Path(temp) / "schema.json"
                     )
+                    exporter.json_format = "repack"
                     repack = exporter._parse_user3_pack(source)
 
                 self.assertEqual(
@@ -540,7 +546,7 @@ class UsrContainerTests(unittest.TestCase):
                 self.assertEqual(repack["_layout"]["rsz_version"], version)
                 self.assertEqual(self.packer.pack(repack), binary)
 
-    def test_pre_split_v3_layout_id_and_missing_rsz_header_are_migrated(self):
+    def test_repack_rejects_v3_with_ambiguous_empty_strings(self):
         document = make_repack_document(
             instances={
                 "0": {
@@ -551,14 +557,14 @@ class UsrContainerTests(unittest.TestCase):
                 }
             },
             roots=[],
-            usr_layout_id="usr3_h30_abs_utf16z_rsz16",
-            rsz_header_layout_id=None,
         )
-        detected = detect_usr_layout(
-            self.packer.pack(document), USR_MAGIC, RSZ_MAGIC
-        )
-        self.assertEqual(detected.layout.identifier, DEFAULT_USR_LAYOUT_ID)
-        self.assertEqual(detected.rsz_layout.identifier, RSZ_V4_PLUS.identifier)
+        document["_format"] = "re_user3_pack_v3"
+        document["_version"] = 3
+        with self.assertRaisesRegex(
+            expected_exception=PackError,
+            expected_regex="Re-export the original",
+        ):
+            self.packer.pack(data=document)
 
     def test_h28_candidate_is_detectable_but_repack_is_blocked(self):
         binary = struct.pack(

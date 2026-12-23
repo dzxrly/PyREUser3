@@ -19,7 +19,7 @@ from .models import (
 from .plan import PackerPlanMixin
 from .writer import PackerWriterMixin
 from ..core import (
-    PACK_JSON_FORMATS,
+    PACK_JSON_FORMAT,
     RSZ_MAGIC,
     USR_MAGIC,
     is_user3_source_path,
@@ -216,7 +216,7 @@ class User3Packer(PackerPlanMixin, PackerWriterMixin):
             return False
         return (
             isinstance(data, dict)
-            and data.get("_format") in PACK_JSON_FORMATS
+            and data.get("_format") == PACK_JSON_FORMAT
             and isinstance(data.get("_instances"), dict)
         )
 

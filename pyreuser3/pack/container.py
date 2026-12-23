@@ -20,14 +20,13 @@ from .models import (
     UsrResourceSpec,
     UsrUserdataSpec,
 )
-from ..core import PACK_JSON_FORMAT
+from ..core import PACK_JSON_FORMAT, PACK_JSON_VERSION
 from ..schema import ClassDef
 from ..usr_layouts import (
     RszHeaderLayout,
     UsrLayoutCandidate,
     get_rsz_header_layout,
     get_usr_layout,
-    rsz_header_layouts_for_version,
 )
 
 
@@ -86,10 +85,10 @@ def _parse_layout_metadata(
 
     raw_layout = data.get("_layout")
     if not isinstance(raw_layout, dict):
-        raise PackError("repack v3 must contain a _layout object")
+        raise PackError("repack JSON must contain a _layout object")
     layout_id = raw_layout.get("usr")
     if not isinstance(layout_id, str) or not layout_id:
-        raise PackError("repack v3 _layout.usr must be a layout id")
+        raise PackError("_layout.usr must be a layout id")
     usr_layout = get_usr_layout(layout_id)
     if usr_layout is None:
         raise PackError(f"unknown USR layout id: {layout_id}")
@@ -99,7 +98,12 @@ def _parse_layout_metadata(
     rsz_version = raw_layout.get("rsz_version")
     if not isinstance(rsz_version, int):
         raise PackError("_layout.rsz_version must be an integer")
-    rsz_layout = _resolve_rsz_layout(raw_layout.get("rsz_header"), rsz_version)
+    header_id = raw_layout.get("rsz_header")
+    if not isinstance(header_id, str) or not header_id:
+        raise PackError("_layout.rsz_header must be a layout id")
+    rsz_layout = get_rsz_header_layout(identifier=header_id)
+    if rsz_layout is None:
+        raise PackError(f"unknown RSZ header layout id: {header_id}")
     if not rsz_layout.repack_supported:
         raise PackError(f"RSZ header layout {rsz_layout.identifier} is read-only")
     if not rsz_layout.supports_version(rsz_version):
@@ -114,26 +118,6 @@ def _parse_layout_metadata(
     return layout_id, usr_layout, rsz_layout, rsz_version, rsz_reserved
 
 
-def _resolve_rsz_layout(
-    layout_id: Any, rsz_version: int
-) -> RszHeaderLayout:
-    """Resolve an explicit RSZ header id or one unambiguous version match."""
-
-    if layout_id is None:
-        inferred = rsz_header_layouts_for_version(rsz_version)
-        if len(inferred) != 1:
-            raise PackError(
-                f"cannot infer one RSZ header layout for version {rsz_version}"
-            )
-        return inferred[0]
-    if not isinstance(layout_id, str) or not layout_id:
-        raise PackError("repack v3 _layout.rsz_header must be a layout id")
-    layout = get_rsz_header_layout(layout_id)
-    if layout is None:
-        raise PackError(f"unknown RSZ header layout id: {layout_id}")
-    return layout
-
-
 def _parse_usr_metadata(
     data: dict[str, Any],
     layout_id: str,
@@ -143,7 +127,7 @@ def _parse_usr_metadata(
 
     raw_usr = data.get("_usr")
     if not isinstance(raw_usr, dict):
-        raise PackError("repack v3 must contain a _usr object")
+        raise PackError("repack JSON must contain a _usr object")
     header_padding = _parse_header_padding(raw_usr, layout_id, layout)
     resources = _parse_usr_resources(raw_usr, layout_id, layout)
     userdata = _parse_usr_userdata(raw_usr, layout_id, layout)
@@ -249,7 +233,7 @@ def _parse_rsz_userdata(
 
     raw_rsz = data.get("_rsz")
     if not isinstance(raw_rsz, dict):
-        raise PackError("repack v3 must contain a _rsz object")
+        raise PackError("repack JSON must contain a _rsz object")
     raw_userdata = raw_rsz.get("userdata")
     if not isinstance(raw_userdata, list):
         raise PackError("_rsz.userdata must be an array")
@@ -287,13 +271,15 @@ def _parse_rsz_userdata(
 
 
 def parse_repack_container(data: dict[str, Any]) -> RepackContainer:
-    """Build one validated container plan from a repack v3 JSON document."""
+    """Build one validated container plan from a repack JSON document."""
 
-    format_name = data.get("_format")
-    if format_name != PACK_JSON_FORMAT:
+    if (
+        data.get("_format") != PACK_JSON_FORMAT
+        or data.get("_version") != PACK_JSON_VERSION
+    ):
         raise PackError(
-            f"{format_name} does not record USR/RSZ layout metadata; "
-            "re-export the source file as repack v3 before packing"
+            f"packing requires {PACK_JSON_FORMAT}. Re-export the original .user.3 file "
+            "to preserve zero-length and terminated empty strings."
         )
     (
         layout_id,

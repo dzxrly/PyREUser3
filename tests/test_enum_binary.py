@@ -217,6 +217,55 @@ class EnumBinaryTests(unittest.TestCase):
         with self.assertRaisesRegex(PackError, "outside .* S8 range"):
             writer_mixin._write_scalar(BinaryWriter(), field, "[256] Invalid")
 
+    def test_utf16_array_preserves_each_empty_encoding_through_json(self):
+        # Zero length, one NUL plus alignment padding, then "A" plus NUL.
+        payload = bytes.fromhex(
+            "03000000 00000000 01000000 0000 0000 02000000 4100 0000"
+        )
+        for field_type in ("String", "Resource"):
+            with self.subTest(field_type=field_type):
+                field = FieldDef(
+                    name="paths",
+                    field_type=field_type,
+                    original_type="",
+                    size=4,
+                    align=4,
+                    is_array=True,
+                )
+                parser = EnumFieldParser()
+                readable = parser._parse_field_value(
+                    reader=BinaryReader(data=payload),
+                    field=field,
+                )
+                self.assertEqual(
+                    first=readable,
+                    second=["", "", "A"],
+                )
+
+                parser.json_format = "repack"
+                values = parser._parse_field_value(
+                    reader=BinaryReader(data=payload),
+                    field=field,
+                )
+                self.assertEqual(
+                    first=values,
+                    second=[None, "", "A"],
+                )
+                prepared = PlanDefaults()._prepare_field_value(
+                    field_def=field,
+                    raw_value=json.loads(s=json.dumps(obj=values)),
+                )
+                writer = BinaryWriter()
+                EnumFieldWriter()._write_field(
+                    writer=writer,
+                    field_def=field,
+                    value=prepared,
+                )
+                self.assertEqual(
+                    first=writer.data,
+                    second=payload,
+                )
+
     def test_runtime_type_reader_uses_c8_string_layout(self):
         parser = EnumFieldParser()
         reader = BinaryReader(b"\x04\x00\x00\x00abc\x00tail")

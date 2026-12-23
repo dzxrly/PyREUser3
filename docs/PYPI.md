@@ -37,22 +37,43 @@ with automatic file-signature invalidation and an explicit
 packer. Signed `-1` null object references are preserved. Very large fixed-width
 arrays normally use a compact raw payload. Bitset words always remain explicit.
 
-### Breaking change in 0.10.0
+### Breaking changes from 0.8.1 to 0.10.x
+
+Use an updated RSZ_Generator schema for the target game version with canonical
+field names such as `Keys`, `LoopCount`, and `RequestSetIndex`. Re-export
+`Enums_Internal.json` and the affected JSON files from the original game data.
+Use the same schema for export and packing.
+
+#### Repack format and empty strings
+
+> `_format` identifies the repack JSON format and `_version` is its numeric
+> version. For `String` and `Resource`, the binary length counts 16-bit Unicode
+> (UTF-16) code units, including any trailing terminator.
+
+The packer requires `"_format": "re_user3_pack_v4"` and `"_version": 4`.
+Keep both layout identifiers, `_layout.usr` and `_layout.rsz_header`, as exported.
+Earlier exports collapsed both empty encodings into `""`. Re-export each original
+`.user.3` file to recover the distinction, then reapply your edits.
+
+| Stored value | `readable` | `repack` |
+| --- | --- | --- |
+| Zero code units | `""` | `null` |
+| One terminator | `""` | `""` |
+| Text followed by a terminator | `"abc"` | `"abc"` |
+
+This applies to each scalar and array element. In Python, `read_len_utf16()`
+returns `None` for zero length, which becomes JSON `null` in `repack`.
+Replace either empty value with a string to enter text. Register new
+`Resource` paths in `_usr.resources`.
+
+#### Enum values and fixed IDs
 
 `Enums_Internal.json`, `readable` and `repack` now use each enum's declared width
 and signedness, including `_Fixed` IDs. For example, `0xB6EA5200` is `-1226157568`
 for a signed 32-bit enum and `3068809728` for an unsigned 32-bit enum. If the
 underlying type is missing or unrecognized, the original integer is preserved.
 
-Re-export the enum table and affected JSON files together. Update scripts that
-match IDs by number. Packing preserves the original bit pattern.
-
-### Breaking changes from 0.8.1 to 0.9.x
-
-Use an updated RSZ_Generator schema for the target game version with canonical
-field names such as `Keys`, `LoopCount`, and `RequestSetIndex`. Re-export affected
-JSON from the original `.user.3` files, update scripts for the field names and
-value formats below, and use the same schema when packing.
+Update scripts that match IDs by number. Packing preserves the original bit pattern.
 
 #### KeyFrame and LoopCount
 
@@ -92,7 +113,10 @@ Read-only `readable` keeps the class wrapper, `_BitIndices`, `_MaxElement` and
 `_WordCount`, including bits beyond capacity. The `repack` instance keeps the
 original type and fields (`_Value` and `_MaxElement`), including trailing zero
 words. The packer no longer accepts Bitset labels.
-Ordinary enums, Fixed IDs and scalar flags are unchanged.
+
+The enum context no longer contains `bitset_rules`. Scripts that imported
+`generic_arguments`, `bitset_enum_type`, `decode_bitset`, or `encode_bitset`
+from `pyreuser3.enum_codec` must now interpret the bit positions themselves.
 
 ## Requirements
 

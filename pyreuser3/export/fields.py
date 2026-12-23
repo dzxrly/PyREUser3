@@ -82,7 +82,10 @@ class ExporterFieldParserMixin:
             # depend on these indexes remaining stable.
             return {"ref_instance_id": reader.read_s32()}
         if t in ("String", "Resource"):
-            return read_len_utf16(reader)
+            text = read_len_utf16(reader=reader)
+            if text is None and getattr(self, "json_format", "readable") == "readable":
+                return ""
+            return text
         if t in ("C8", "RuntimeType"):
             return read_len_c8(reader)
         if t in ("Guid", "GameObjectRef", "Uri"):

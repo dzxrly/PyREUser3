@@ -18,14 +18,8 @@ USR_MAGIC = 5395285
 # Default magic for embedded RSZ blocks; callers may override it for
 # game-specific variants.
 RSZ_MAGIC = 5919570
-# Preserve instance numbering and reference identity; RSZ object links depend on these
-# indexes remaining stable.
-PACK_JSON_FORMAT_V1 = "re_user3_pack_v1"
-PACK_JSON_FORMAT_V2 = "re_user3_pack_v2"
-PACK_JSON_FORMAT = "re_user3_pack_v3"
-PACK_JSON_FORMATS = frozenset(
-    {PACK_JSON_FORMAT_V1, PACK_JSON_FORMAT_V2, PACK_JSON_FORMAT}
-)
+PACK_JSON_VERSION = 4
+PACK_JSON_FORMAT = f"re_user3_pack_v{PACK_JSON_VERSION}"
 # Decode strings and GUID-like values conservatively so invalid data does not corrupt
 # subsequent parsing.
 HEX32_RE = re.compile(r"^[0-9a-fA-F]{32}$")
@@ -461,21 +455,21 @@ class BinaryReader:
         return normalize_guid_candidate_text("".join(chr(c) for c in out))
 
 
-def read_len_utf16(reader: BinaryReader) -> str:
+def read_len_utf16(reader: BinaryReader) -> str | None:
     """Read a length-prefixed UTF-16LE string from the binary cursor.
 
     Args:
         reader (BinaryReader): BinaryReader positioned at the value to parse.
 
     Returns:
-        str: Normalized or formatted text.
+        None for zero code units, or text with the trailing terminator removed.
     """
     # Follow schema field layout exactly so alignment, padding, and unknown data remain
     # binary-compatible.
     reader.seek(align(reader.tell(), 4))
     length = reader.read_u32()
     if length == 0:
-        return ""
+        return None
     remaining_chars = (reader.size - reader.tell()) // 2
     # Decode strings and GUID-like values conservatively so invalid data does not
     # corrupt subsequent parsing.

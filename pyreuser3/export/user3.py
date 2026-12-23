@@ -9,7 +9,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from ..core import BinaryReader, PACK_JSON_FORMAT, ParseError, align
+from ..core import BinaryReader, PACK_JSON_FORMAT, PACK_JSON_VERSION, ParseError, align
 from ..schema import is_bitset_class
 from ..usr_container import detect_usr_layout
 
@@ -435,7 +435,7 @@ class ExporterUser3ParserMixin:
 
         return {
             "_format": PACK_JSON_FORMAT,
-            "_version": 3,
+            "_version": PACK_JSON_VERSION,
             "_source": {
                 "file": str(document["user3_path"]),
                 "user_magic": self._format_hex_u32(self.user_magic),
