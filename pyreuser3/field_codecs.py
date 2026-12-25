@@ -194,15 +194,35 @@ def struct_class(field: FieldDef, typedb: TypeDB) -> ClassDef | None:
     return nested if nested is not None and nested.fields else None
 
 
-def struct_alignment(field: FieldDef, nested: ClassDef | None) -> int:
-    """Exclude the first member's leading alignment from an explicit Struct size."""
-    if nested is None or field.size <= 1:
+def struct_alignment(field: FieldDef, nested: ClassDef | None, typedb: TypeDB) -> int:
+    """Exclude leading padding along the first-member chain from an explicit size."""
+    if field.size <= 1:
         return 1
-    first = nested.fields[0]
-    if first.is_array:
-        return 4
-    codec = resolve_field_codec(field=first)
-    return max(first.align, 4 if codec and codec.encoding else 1)
+    alignment = 1
+    seen = set()
+    while nested is not None and nested.fields and nested.name not in seen:
+        seen.add(nested.name)
+        first = nested.fields[0]
+        if first.is_array:
+            return max(
+                alignment,
+                4,
+            )
+        alignment = max(
+            alignment,
+            first.align,
+        )
+        if first.field_type != "Struct":
+            codec = resolve_field_codec(field=first)
+            return max(
+                alignment,
+                4 if codec and codec.encoding else 1,
+            )
+        nested = struct_class(
+            field=first,
+            typedb=typedb,
+        )
+    return alignment
 
 
 def supports_raw_struct(cls: ClassDef, typedb: TypeDB) -> bool:

@@ -15,7 +15,7 @@ from pyreuser3.core import (
 )
 from pyreuser3.export.fields import ExporterFieldParserMixin
 from pyreuser3.pack.container import RepackContainer
-from pyreuser3.pack.models import BinaryWriter, PackError
+from pyreuser3.pack.models import BinaryWriter, InstanceSpec, PackError
 from pyreuser3.pack.plan import PackerPlanMixin
 from pyreuser3.pack.writer import PackerWriterMixin
 from pyreuser3.schema import ClassDef, FieldDef, TypeDB
@@ -416,6 +416,93 @@ class EnumBinaryTests(unittest.TestCase):
                             field_def=field,
                             value=invalid,
                         )
+
+    def test_nested_struct_starts_at_its_first_leaf_alignment(self):
+        tag = FieldDef(
+            name="tag",
+            field_type="U8",
+            original_type="",
+            size=1,
+            align=1,
+            is_array=False,
+        )
+        outer = FieldDef(
+            name="outer",
+            field_type="Struct",
+            original_type="Outer",
+            size=8,
+            align=1,
+            is_array=False,
+        )
+        inner = FieldDef(
+            name="inner",
+            field_type="Struct",
+            original_type="Inner",
+            size=8,
+            align=1,
+            is_array=False,
+        )
+        value = FieldDef(
+            name="value",
+            field_type="U64",
+            original_type="",
+            size=8,
+            align=8,
+            is_array=False,
+        )
+        root = ClassDef(
+            name="Root",
+            crc=0,
+            fields=[tag, outer],
+        )
+        typedb = TypeDB(
+            classes={
+                1: root,
+                2: ClassDef(
+                    name="Outer",
+                    crc=0,
+                    fields=[inner],
+                ),
+                3: ClassDef(
+                    name="Inner",
+                    crc=0,
+                    fields=[value],
+                ),
+            }
+        )
+        parser = EnumFieldParser()
+        plan = PlanDefaults()
+        packer = EnumFieldWriter()
+        parser.typedb = plan.typedb = packer.typedb = typedb
+        payload = bytes.fromhex("01 00000000000000 0200000000000000")
+        fields = parser._parse_instance(
+            reader=BinaryReader(data=payload),
+            class_hash=1,
+        )["fields"]
+        self.assertEqual(
+            first=fields,
+            second={"tag": 1, "outer": {"inner": {"value": 2}}},
+        )
+        self.assertEqual(
+            first=parser._estimate_min_instance_size(cls=root),
+            second=len(payload),
+        )
+        writer = BinaryWriter()
+        packer._write_instance(
+            writer=writer,
+            spec=InstanceSpec(
+                class_hash=1,
+                class_def=root,
+                fields=plan._prepare_fields(
+                    class_def=root,
+                    raw_fields=fields,
+                ),
+            ),
+        )
+        self.assertEqual(
+            first=writer.data,
+            second=payload,
+        )
 
     def test_empty_struct_array_cannot_use_placeholder_as_a_width(self):
         typedb = TypeDB(

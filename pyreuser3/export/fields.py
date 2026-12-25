@@ -65,6 +65,7 @@ class ExporterFieldParserMixin:
                         alignment=struct_alignment(
                             field=field,
                             nested=nested,
+                            typedb=self.typedb,
                         ),
                     )
                 )
@@ -264,6 +265,7 @@ class ExporterFieldParserMixin:
                             alignment=struct_alignment(
                                 field=field,
                                 nested=nested,
+                                typedb=self.typedb,
                             ),
                         )
                         + field.size

@@ -410,6 +410,7 @@ class PackerWriterMixin:
                     alignment=struct_alignment(
                         field=field_def,
                         nested=nested,
+                        typedb=self.typedb,
                     )
                 )
             if isinstance(value, StructValue):
