@@ -1,6 +1,6 @@
 """Serve the embedded single-page app and local JSON API endpoints.
 
-The handler factory binds settings, job storage, and conversion runners into a
+The handler factory binds job storage and conversion runners into a
 BaseHTTPRequestHandler subclass without storing global mutable state.
 """
 
@@ -15,18 +15,15 @@ from .jobs import JobStore
 from .page import INDEX_HTML
 from .picker import pick_path
 from .runners import ConversionRunners
-from .settings import WebSettings
 
 
 def make_handler(
-    settings: WebSettings,
     jobs: JobStore,
     runners: ConversionRunners,
 ) -> type[BaseHTTPRequestHandler]:
     """Create a request handler class bound to current server dependencies.
 
     Args:
-        settings (WebSettings): Resolved Web server settings.
         jobs (JobStore): Shared Web job store.
         runners (ConversionRunners): Conversion runner collection used by Web handlers.
 
@@ -144,7 +141,6 @@ def make_handler(
                 "jobs": [
                     jobs.serialize(job, include_logs=False) for job in jobs.list_jobs()
                 ],
-                "rootDir": str(settings.root_dir),
             }
             self._send_json(200, payload)
 

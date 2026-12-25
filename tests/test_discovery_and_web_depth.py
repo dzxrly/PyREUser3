@@ -123,10 +123,17 @@ class WebTreeDepthTests(unittest.TestCase):
                     "success": 1,
                     "failed": 0,
                 }
-                result = ConversionRunners(root).run_export(payload, logs.append)
+                result = ConversionRunners().run_export(
+                    payload=payload,
+                    log=logs.append,
+                )
 
             exporter_type.assert_called_once()
             kwargs = exporter_type.call_args.kwargs
+            self.assertEqual(
+                first=kwargs["schema_path"],
+                second=schema_path,
+            )
             self.assertEqual(kwargs["tree_depth"], 2)
             self.assertEqual(kwargs["json_format"], "readable")
             self.assertEqual(result["treeDepth"], 2)

@@ -41,21 +41,19 @@ class REUser3Converter:
 
     def __init__(
         self,
-        schema_path: str | Path | None = None,
+        schema_path: str | Path,
         il2cpp_dump_path: str | Path | None = None,
         tree_depth: int | str = "auto",
-        schema_dir: str | Path | None = None,
+        *,
         user_magic: int = USR_MAGIC,
         rsz_magic: int = RSZ_MAGIC,
     ) -> None:
         """Initialize REUser3Converter with validated configuration and state.
 
         Args:
-            schema_path (str | Path | None): Explicit RE_RSZ schema JSON file path.
+            schema_path (str | Path): Explicit RE_RSZ schema JSON file path.
             il2cpp_dump_path (str | Path | None): Path to il2cpp_dump.json for enum metadata.
             tree_depth (int | str): Requested reference-tree expansion depth or auto mode.
-            schema_dir (str | Path | None): Compatibility schema argument that must resolve to a
-            schema JSON file.
             user_magic (int): Expected magic value for the outer .user.3 container header.
             rsz_magic (int): Expected magic value for embedded RSZ blocks.
 
@@ -65,11 +63,6 @@ class REUser3Converter:
         Raises:
             TypeError: The caller supplied a value of an unsupported type.
         """
-        # Accept the legacy schema_dir alias from older callers, but normalize all internal state to schema_path.
-        if schema_path is None:
-            schema_path = schema_dir
-        if schema_path is None:
-            raise TypeError("schema_path is required")
         self.schema_path = Path(schema_path)
         self.il2cpp_dump_path = Path(il2cpp_dump_path) if il2cpp_dump_path else None
         self.tree_depth = tree_depth
@@ -138,7 +131,13 @@ class REUser3Converter:
         target.parent.mkdir(parents=True, exist_ok=True)
 
         with target.open("w", encoding="utf-8") as f:
-            json.dump(tree, f, ensure_ascii=False, indent=2)
+            json.dump(
+                obj=tree,
+                fp=f,
+                ensure_ascii=False,
+                indent=2,
+                allow_nan=False,
+            )
         return target
 
     def user3_to_json(
@@ -437,7 +436,7 @@ class REUser3Converter:
         il2cpp_metadata = self._get_cached_il2cpp_metadata()
         return User3Exporter(
             user3_root=user3_root,
-            schema_dir=self.schema_path,
+            schema_path=self.schema_path,
             output_root=output_root,
             tree_depth=self.tree_depth,
             exclude_regexes=exclude_regexes or [],
@@ -459,7 +458,7 @@ class REUser3Converter:
             User3Packer: Configured object or normalized value returned for the caller to use directly.
         """
         return User3Packer(
-            schema_dir=self.schema_path,
+            schema_path=self.schema_path,
             il2cpp_dump_path=self.il2cpp_dump_path,
             output_root=output_root,
             user_magic=self.user_magic,
@@ -508,7 +507,7 @@ class REUser3Converter:
     def _get_cached_typedb(self) -> TypeDB:
         """Load the schema once per converter and invalidate it after file changes."""
 
-        schema_path = resolve_schema_path(self.schema_path)
+        schema_path = resolve_schema_path(schema_path_or_dir=self.schema_path)
         signature = self._metadata_file_signature(schema_path)
         with self._metadata_cache_lock:
             if self._typedb_cache is None or self._typedb_cache[0] != signature:

@@ -6,9 +6,7 @@ use the same low-level behavior.
 
 from __future__ import annotations
 
-import re
 import struct
-import uuid
 from pathlib import Path
 from typing import Any
 
@@ -18,11 +16,8 @@ USR_MAGIC = 5395285
 # Default magic for embedded RSZ blocks; callers may override it for
 # game-specific variants.
 RSZ_MAGIC = 5919570
-PACK_JSON_VERSION = 4
+PACK_JSON_VERSION = 5
 PACK_JSON_FORMAT = f"re_user3_pack_v{PACK_JSON_VERSION}"
-# Decode strings and GUID-like values conservatively so invalid data does not corrupt
-# subsequent parsing.
-HEX32_RE = re.compile(r"^[0-9a-fA-F]{32}$")
 # Register enum values through the shared lookup tables so readable labels and numeric
 # packing stay reversible.
 ENUM_UNUSED_KEY = "value__"
@@ -90,9 +85,9 @@ def is_user3_source_path(path: str | Path) -> bool:
 def discover_user3_files(root: str | Path) -> list[Path]:
     """Discover standard and decorated ``.user.3`` files below a root path.
 
-    An explicitly supplied file is preserved for backward compatibility.  Directory
-    discovery accepts both ``*.user.3`` and ``*.user.3.*`` (case-insensitively), while
-    excluding generated ``*.json`` export and pack documents.
+    Use an explicitly supplied file directly. For a directory, match both
+    ``*.user.3`` and ``*.user.3.*`` case-insensitively and exclude generated
+    ``*.json`` export and pack documents.
     """
 
     source_root = Path(root)
@@ -139,7 +134,7 @@ def normalize_enum_storage_type(type_name: Any) -> str | None:
     return ENUM_UNDERLYING_TYPE_MAP.get(text.lower())
 
 
-def enum_storage_type_from_size(size: int) -> str:
+def enum_storage_type_from_size(size: int) -> str | None:
     """Choose a conservative enum storage type from a schema-declared byte size."""
     if size == 1:
         return "U8"
@@ -147,57 +142,14 @@ def enum_storage_type_from_size(size: int) -> str:
         return "U16"
     if size == 8:
         return "S64"
-    return "S32"
-
-
-def enum_storage_size(storage_type: str) -> int:
-    """Return the byte width for a normalized enum storage type."""
-    if storage_type in {"S8", "U8"}:
-        return 1
-    if storage_type in {"S16", "U16"}:
-        return 2
-    if storage_type in {"S64", "U64"}:
-        return 8
-    return 4
-
-
-def format_guid_text_from_hex32(hex32: str) -> str:
-    """Format compact hexadecimal GUID text with canonical separators.
-
-    Args:
-        hex32 (str): Compact 32-character hexadecimal GUID text.
-
-    Returns:
-        str: Normalized or formatted text.
-    """
-    h = hex32.lower()
-    # Insert separators using the canonical 8-4-4-4-12 GUID grouping.
-    return f"{h[0:8]}-{h[8:12]}-{h[12:16]}-{h[16:20]}-{h[20:32]}"
-
-
-def normalize_guid_candidate_text(text: str) -> str:
-    """Normalize a string when it appears to contain GUID text.
-
-    Args:
-        text (str): Text to normalize or parse.
-
-    Returns:
-        str: Normalized or formatted text.
-    """
-    # Strip whitespace, braces, and dashes before validating the compact 32-character hex form.
-    stripped = text.strip().strip("{}")
-    compact = stripped.replace("-", "")
-    if HEX32_RE.fullmatch(compact):
-        return format_guid_text_from_hex32(compact)
-    return text
+    return "S32" if size == 4 else None
 
 
 def resolve_schema_path(schema_path_or_dir: str | Path) -> Path:
     """Validate and return an explicit RE_RSZ schema JSON path.
 
     Args:
-        schema_path_or_dir (str | Path): Schema argument accepted from older and newer call
-        sites.
+        schema_path_or_dir (str | Path): Path to the schema JSON file.
 
     Returns:
         Path: Concrete filesystem path returned after the read, write, or resolution step finishes.
@@ -429,30 +381,56 @@ class BinaryReader:
         return self.read_struct("<d")
 
     def read_wstring_null(self, offset: int) -> str:
-        """Read wstring null.
+        """Read a NUL-terminated UTF-16LE string without moving the cursor."""
 
-        The method validates cursor bounds before reading so malformed data cannot move parsing
-        past the buffer.
-
-        Args:
-            offset (int): Binary offset being read or written.
-
-        Returns:
-            str: Normalized or formatted text.
-        """
         if offset < 0 or offset >= self.size:
-            return ""
-        out: list[int] = []
-        i = offset
-        # Resolve and validate paths at the boundary so later code never guesses
-        # relative to a surprising working directory.
-        while i + 1 < self.size:
-            ch = struct.unpack_from("<H", self.data, i)[0]
-            i += 2
-            if ch == 0:
-                break
-            out.append(ch)
-        return normalize_guid_candidate_text("".join(chr(c) for c in out))
+            raise ParseError(f"UTF-16LE string offset out of range: {offset}")
+        for end in range(offset, self.size - 1, 2):
+            if self.data[end : end + 2] == b"\x00\x00":
+                return _decode_text(
+                    raw=self.data[offset:end],
+                    encoding="utf-16-le",
+                    offset=offset,
+                )
+        raise ParseError(f"unterminated UTF-16LE string at offset {offset}")
+
+
+def _decode_text(raw: bytes, encoding: str, offset: int) -> str:
+    try:
+        return raw.decode(encoding=encoding)
+    except UnicodeDecodeError as exc:
+        raise ParseError(
+            f"invalid {encoding} string at offset {offset + exc.start}: {exc.reason}"
+        ) from exc
+
+
+def _read_length_prefixed_text(
+    reader: BinaryReader, encoding: str, unit_size: int
+) -> str | None:
+    reader.seek(
+        pos=align(
+            value=reader.tell(),
+            alignment=4,
+        ),
+    )
+    length = reader.read_u32()
+    if length == 0:
+        return None
+    offset = reader.tell()
+    remaining = (reader.size - offset) // unit_size
+    if length > remaining or length > 2_000_000:
+        raise ParseError(
+            f"invalid {encoding} string length {length} at offset {offset - 4} "
+            f"({remaining} units available, limit 2000000)"
+        )
+    text = _decode_text(
+        raw=reader.read(n=length * unit_size),
+        encoding=encoding,
+        offset=offset,
+    )
+    if not text.endswith("\x00"):
+        raise ParseError(f"missing {encoding} string terminator at offset {offset}")
+    return text[:-1]
 
 
 def read_len_utf16(reader: BinaryReader) -> str | None:
@@ -464,56 +442,24 @@ def read_len_utf16(reader: BinaryReader) -> str | None:
     Returns:
         None for zero code units, or text with the trailing terminator removed.
     """
-    # Follow schema field layout exactly so alignment, padding, and unknown data remain
-    # binary-compatible.
-    reader.seek(align(reader.tell(), 4))
-    length = reader.read_u32()
-    if length == 0:
-        return None
-    remaining_chars = (reader.size - reader.tell()) // 2
-    # Decode strings and GUID-like values conservatively so invalid data does not
-    # corrupt subsequent parsing.
-    if length > remaining_chars or length > 2_000_000:
-        return ""
-    raw = reader.read(length * 2)
-    decoded = raw.decode("utf-16-le", errors="replace").rstrip("\x00")
-    return normalize_guid_candidate_text(decoded)
+    return _read_length_prefixed_text(
+        reader=reader,
+        encoding="utf-16-le",
+        unit_size=2,
+    )
 
 
-def read_len_c8(reader: BinaryReader) -> str:
+def read_len_c8(reader: BinaryReader) -> str | None:
     """Read a length-prefixed UTF-8 C8 string from the binary cursor.
 
     Args:
         reader (BinaryReader): BinaryReader positioned at the value to parse.
 
     Returns:
-        str: Normalized or formatted text.
+        None for zero bytes, or text with the trailing terminator removed.
     """
-    reader.seek(align(reader.tell(), 4))
-    length = reader.read_u32()
-    if length == 0:
-        return ""
-    remaining = reader.size - reader.tell()
-    if length > remaining or length > 2_000_000:
-        return ""
-    raw = reader.read(length)
-    decoded = raw.decode("utf-8", errors="replace").rstrip("\x00")
-    return normalize_guid_candidate_text(decoded)
-
-
-def read_guid_like(reader: BinaryReader) -> str:
-    """Read sixteen bytes and format them as GUID-like text.
-
-    Args:
-        reader (BinaryReader): BinaryReader positioned at the value to parse.
-
-    Returns:
-        str: Normalized or formatted text.
-    """
-    raw = reader.read(16)
-    try:
-        # Decode strings and GUID-like values conservatively so invalid data does not
-        # corrupt subsequent parsing.
-        return str(uuid.UUID(bytes_le=raw))
-    except Exception:
-        return format_guid_text_from_hex32(raw.hex())
+    return _read_length_prefixed_text(
+        reader=reader,
+        encoding="utf-8",
+        unit_size=1,
+    )

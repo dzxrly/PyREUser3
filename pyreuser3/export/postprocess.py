@@ -1,4 +1,4 @@
-"""Normalize class names, resolve enum labels, remove internal parser indexes, and round floats after raw parsing.
+"""Normalize class names, resolve enum labels, and round floats after raw parsing.
 
 These transformations keep exported JSON readable while preserving enough structure for
 later packing.
@@ -14,37 +14,13 @@ from ..enum_codec import (
     enum_member_for_value,
     normalize_integer_for_storage,
 )
+from ..field_codecs import enum_type_candidates, struct_class
 
 
 class ExporterPostprocessMixin:
-    """Clean parsed JSON trees by normalizing enum labels, class names, indexes, wrappers, and
+    """Clean parsed JSON trees by normalizing enum labels, class names, wrappers, and
     floats.
     """
-
-    def _fixed_type_candidates(self, type_name: str) -> list[str]:
-        """Yield possible metadata keys for a fixed or partially qualified enum type name.
-
-        The method keeps parsing, metadata lookup, and JSON shaping explicit so incomplete
-        templates can still produce inspectable output.
-
-        Args:
-            type_name (str): Schema or il2cpp type name being normalized or searched.
-
-        Returns:
-            list[str]: Normalized string candidates or exclusion patterns.
-        """
-        candidates = [type_name]
-        if type_name.endswith("_Serializable"):
-            candidates.append(f"{type_name[:-13]}_Fixed")
-        if "Serializable" in type_name:
-            candidates.append(type_name.replace("Serializable", "Fixed"))
-        out: list[str] = []
-        seen: set[str] = set()
-        for candidate in candidates:
-            if candidate not in seen:
-                seen.add(candidate)
-                out.append(candidate)
-        return out
 
     def _normalize_to_fixed_enum_type(self, type_name: str) -> str:
         """Normalize to fixed enum type.
@@ -60,10 +36,10 @@ class ExporterPostprocessMixin:
         """
         if not type_name or not self.enum_lookup:
             return type_name
-        direct = self.serializable_to_fixed.get(type_name)
-        if direct is not None and direct in self.enum_lookup:
-            return direct
-        for candidate in self._fixed_type_candidates(type_name):
+        for candidate in enum_type_candidates(
+            type_name=type_name,
+            serializable_to_fixed=self.serializable_to_fixed,
+        ):
             if candidate in self.enum_lookup:
                 return candidate
         return type_name
@@ -245,6 +221,12 @@ class ExporterPostprocessMixin:
             Any: Normalized value ready for the next parse, export, post-processing, or pack step.
         """
         if isinstance(value, dict):
+            typedb = getattr(self, "typedb", None)
+            owner = (
+                typedb.class_by_name(name=current_class)
+                if typedb is not None and current_class is not None
+                else None
+            )
             if class_default_enum is None and isinstance(current_class, str):
                 class_default_enum = getattr(self, "generic_scalar_rules", {}).get(
                     current_class
@@ -253,46 +235,67 @@ class ExporterPostprocessMixin:
             dict_level_enum_hint: str | None = None
             enum_name = value.get("_EnumName")
             fixed_id = value.get("_FixedID")
-            if isinstance(enum_name, str) and isinstance(fixed_id, int):
+            if isinstance(enum_name, str) and type(fixed_id) is int:
                 # Register enum values through the shared lookup tables so readable
                 # labels and numeric packing stay reversible.
                 dict_level_enum_hint = self._infer_enum_type_from_member_and_value(
-                    enum_name, fixed_id
+                    member_name=enum_name,
+                    value=fixed_id,
                 )
             for k, v in value.items():
-                if (
-                    isinstance(k, str)
-                    and self._looks_like_class_name(k)
-                ):
-                    # Preserve the exported JSON structure so external scripts and hand-
-                    # edited files remain compatible across workflows.
-                    normalized_class = self._normalize_to_fixed_enum_type(k)
-                    key_out = (
-                        normalized_class
-                        if normalized_class != k and k.endswith("_Serializable")
-                        else k
+                field = owner.fields_by_key.get(k) if owner is not None else None
+                # Inline structs have no class wrapper in either JSON format.
+                # Enter the declared class once, before descending into arrays.
+                if field is not None and field.field_type == "Struct":
+                    nested = struct_class(
+                        field=field,
+                        typedb=typedb,
                     )
+                    if nested is None:
+                        out[k] = v
+                        continue
+                    class_name = nested.name
+                elif (
+                    field is None
+                    and isinstance(k, str)
+                    and (
+                        self._looks_like_class_name(text=k)
+                        or (typedb is not None and k in typedb.name_to_hash)
+                    )
+                ):
+                    class_name = k
+                else:
+                    class_name = None
+                if class_name is not None:
+                    normalized_class = self._normalize_to_fixed_enum_type(
+                        type_name=class_name,
+                    )
+                    key_out = k
+                    if field is None and k.endswith("_Serializable"):
+                        key_out = normalized_class
                     next_scalar_hint = (
                         normalized_class
                         if normalized_class in self.enum_lookup
                         else None
                     )
-                    scalar_rule = getattr(self, "generic_scalar_rules", {}).get(k)
+                    scalar_rule = getattr(self, "generic_scalar_rules", {}).get(
+                        class_name
+                    )
                     if scalar_rule is None:
                         scalar_rule = getattr(self, "generic_scalar_rules", {}).get(
                             normalized_class
                         )
                     if scalar_rule is not None:
                         next_scalar_hint = scalar_rule
-                        if output_mode == "readable":
+                        if field is None and output_mode == "readable":
                             key_out = scalar_rule
-                    next_container_rule = self.generic_container_rules.get(k)
+                    next_container_rule = self.generic_container_rules.get(class_name)
                     if next_container_rule is None:
                         next_container_rule = self.generic_container_rules.get(
                             normalized_class
                         )
                     next_default_enum = self._resolve_class_default_enum(
-                        normalized_class
+                        class_name=normalized_class
                     )
                     if scalar_rule is not None:
                         next_default_enum = scalar_rule
@@ -304,65 +307,67 @@ class ExporterPostprocessMixin:
                         # readable labels and numeric packing stay reversible.
                         next_default_enum = container_param_rule[1]
 
-                    out[key_out] = self._postprocess_enum_nodes(
-                        v,
-                        current_class=normalized_class,
+                    converted = self._postprocess_enum_nodes(
+                        value=v,
+                        current_class=(
+                            class_name if field is not None else normalized_class
+                        ),
                         scalar_enum_hint=next_scalar_hint,
                         class_default_enum=next_default_enum,
                         container_param_rule=next_container_rule,
                         field_name=None,
                         output_mode=output_mode,
                     )
+                    if (
+                        field is None
+                        and output_mode == "readable"
+                        and isinstance(converted, dict)
+                        and converted.keys() == {"_Value"}
+                        and not has_readable_bitset(value=converted["_Value"])
+                    ):
+                        converted = converted["_Value"]
+                    out[key_out] = converted
                     continue
 
-                field_hint: str | None = None
-                if current_class is not None:
-                    # Register enum values through the shared lookup tables so readable
-                    # labels and numeric packing stay reversible.
-                    fixed_field_type = (
-                        self._resolve_field_enum_hint(current_class, k)
-                        if isinstance(k, str)
-                        else None
-                    )
-                    if fixed_field_type:
-                        field_hint = fixed_field_type
-                if (
-                    field_hint is None
-                    and class_default_enum is not None
-                    and isinstance(k, str)
-                    and self._is_enum_value_field(k)
+                field_hint = self._resolve_field_enum_hint(
+                    current_class=current_class,
+                    field_name=k,
+                )
+                original_name = field.name if field is not None else k
+                if field_hint is None and self._is_enum_value_field(
+                    field_name=original_name
                 ):
-                    # Register enum values through the shared lookup tables so readable
-                    # labels and numeric packing stay reversible.
-                    field_hint = class_default_enum
-                if (
-                    field_hint is None
-                    and scalar_enum_hint is not None
-                    and isinstance(k, str)
-                    and self._is_enum_value_field(k)
-                ):
-                    # Register enum values through the shared lookup tables so readable
-                    # labels and numeric packing stay reversible.
-                    field_hint = scalar_enum_hint
+                    field_hint = class_default_enum or scalar_enum_hint
                 if (
                     field_hint is None
                     and dict_level_enum_hint is not None
-                    and isinstance(k, str)
-                    and k.strip("_").lower() == "fixedid"
+                    and original_name.strip("_").lower() == "fixedid"
                 ):
                     # Register enum values through the shared lookup tables so readable
                     # labels and numeric packing stay reversible.
                     field_hint = dict_level_enum_hint
 
                 out[k] = self._postprocess_enum_nodes(
-                    v,
-                    current_class=current_class,
+                    value=v,
+                    current_class=None if field is not None else current_class,
                     scalar_enum_hint=field_hint,
-                    class_default_enum=class_default_enum,
+                    class_default_enum=(
+                        None if field is not None else class_default_enum
+                    ),
                     container_param_rule=container_param_rule,
                     field_name=k if isinstance(k, str) else None,
                     output_mode=output_mode,
                 )
+            if output_mode == "readable":
+                paths = getattr(self, "readable_struct_paths", {}).get(current_class)
+                if paths and paths.keys() == out.keys():
+                    grouped = {}
+                    for key, path in paths.items():
+                        target = grouped
+                        for part in path[:-1]:
+                            target = target.setdefault(part, {})
+                        target[path[-1]] = out[key]
+                    return grouped
             return out
 
         if isinstance(value, list):
@@ -370,7 +375,7 @@ class ExporterPostprocessMixin:
             # Engine arrays share one declared field type.
             return [
                 self._postprocess_enum_nodes(
-                    item,
+                    value=item,
                     current_class=current_class,
                     scalar_enum_hint=scalar_enum_hint,
                     class_default_enum=class_default_enum,
@@ -380,7 +385,7 @@ class ExporterPostprocessMixin:
                 )
                 for item in value
             ]
-        if isinstance(value, int) and scalar_enum_hint is not None:
+        if type(value) is int and scalar_enum_hint is not None:
             # Register enum values through the shared lookup tables so readable labels
             # and numeric packing stay reversible.
             return self._format_enum_value(
@@ -390,7 +395,7 @@ class ExporterPostprocessMixin:
         return value
 
     def _finalize_export_tree(self, value: Any) -> Any:
-        """Remove parser-only fields and produce the final editable export tree.
+        """Unwrap single-value and enum nodes in the readable export tree.
 
         The method keeps parsing, metadata lookup, and JSON shaping explicit so incomplete
         templates can still produce inspectable output.
@@ -402,13 +407,9 @@ class ExporterPostprocessMixin:
             Any: Normalized value ready for the next parse, export, post-processing, or pack step.
         """
         if isinstance(value, dict):
-            out: dict[str, Any] = {}
-            for k, v in value.items():
-                if k == "index":
-                    # Drop parser-only index fields from exported JSON; instance
-                    # ordering is represented by surrounding arrays and references.
-                    continue
-                out[k] = self._finalize_export_tree(v)
+            # The compact tree already omits parser indexes. A field called
+            # "index" here belongs to the schema.
+            out = {k: self._finalize_export_tree(value=v) for k, v in value.items()}
             if len(out) == 1:
                 only_key = next(iter(out))
                 if only_key == "value" and not has_readable_bitset(value=out[only_key]):

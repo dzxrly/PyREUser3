@@ -303,6 +303,7 @@ class ExporterEnumSourceMixin:
             "generic_candidates": {},
             "enum_underlying_types": {},
             "native_struct_layouts": {},
+            "struct_layouts": {},
             "enum_types": set(),
             "serializable_fallback_candidates": [],
             "fixed_backing_candidates": [],
@@ -345,6 +346,40 @@ class ExporterEnumSourceMixin:
         # Older dumps expose RE_RSZ field hints through an explicit RSZ array.
         rsz_fields = obj.get("RSZ")
         if isinstance(rsz_fields, list):
+            # Only inline Struct declarations can have been flattened by the
+            # template generator. Keep their ordered signatures, not the dump.
+            if any(
+                isinstance(member, dict)
+                and member.get("code") == "Struct"
+                and member.get("array") is False
+                for member in rsz_fields
+            ):
+                members = [
+                    (
+                        member.get("potential_name", member.get("name")),
+                        member.get("code"),
+                        member.get("type"),
+                        member.get("array"),
+                    )
+                    for member in rsz_fields
+                    if isinstance(member, dict)
+                ]
+                crc = obj.get("crc")
+                if (
+                    isinstance(crc, str)
+                    and re.fullmatch(
+                        pattern=r"(?:0[xX])?[0-9a-fA-F]{1,8}",
+                        string=crc,
+                    )
+                    and len(members) == len(rsz_fields)
+                    and all(
+                        all(isinstance(s, str) and s for s in (name, code, original))
+                        and isinstance(array, bool)
+                        for name, code, original, array in members
+                    )
+                    and len({member[0] for member in members}) == len(members)
+                ):
+                    state["struct_layouts"][class_name] = (int(crc, base=16), members)
             for rsz_field in rsz_fields:
                 if not isinstance(rsz_field, dict):
                     continue
@@ -529,6 +564,7 @@ class ExporterEnumSourceMixin:
             "generic_scalar_rules": state["generic_scalar_rules"],
             "enum_underlying_types": state["enum_underlying_types"],
             "native_struct_layouts": state["native_struct_layouts"],
+            "struct_layouts": state["struct_layouts"],
         }
 
     @classmethod

@@ -270,16 +270,31 @@ def _parse_rsz_userdata(
     return tuple(userdata)
 
 
-def parse_repack_container(data: dict[str, Any]) -> RepackContainer:
+def parse_repack_container(data: Any) -> RepackContainer:
     """Build one validated container plan from a repack JSON document."""
 
+    if not isinstance(data, dict) or "_format" not in data:
+        raise PackError(
+            "packing requires repack JSON; readable JSON is read-only. "
+            "Re-export the original .user.3 file in repack mode."
+        )
+    version = data.get("_version")
     if (
         data.get("_format") != PACK_JSON_FORMAT
-        or data.get("_version") != PACK_JSON_VERSION
+        or type(version) is not int
+        or version != PACK_JSON_VERSION
     ):
         raise PackError(
-            f"packing requires {PACK_JSON_FORMAT}. Re-export the original .user.3 file "
-            "to preserve zero-length and terminated empty strings."
+            f"packing requires _format {PACK_JSON_FORMAT!r} and integer "
+            f"_version {PACK_JSON_VERSION}. Re-export the original .user.3 file."
+        )
+    unsupported = data.get("_unsupported", [])
+    if not isinstance(unsupported, list):
+        raise PackError("pack JSON _unsupported must be an array")
+    if unsupported:
+        raise PackError(
+            "pack JSON contains original data sections that the current "
+            f"writer cannot rebuild: {unsupported}"
         )
     (
         layout_id,
@@ -362,7 +377,7 @@ def _iter_struct_resources(
     """Yield resource paths from one prepared instance or nested struct."""
 
     for field_def in class_def.fields:
-        value = fields.get(field_def.name or "unnamed")
+        value = fields.get(field_def.json_key)
         values = value if field_def.is_array and isinstance(value, list) else [value]
         if field_def.field_type == "Resource":
             yield from (item for item in values if isinstance(item, str) and item)

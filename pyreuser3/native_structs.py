@@ -51,14 +51,22 @@ class NativeStructCodec:
     json_members: tuple[NativeJsonMember, ...]
     schema_alignment: int | None = None
 
-    def descriptor(self) -> dict[str, Any]:
+    def accepts_boxed_size(self, size: Any) -> bool:
+        """Dumps may round the boxed object up to 8 bytes, never the file payload."""
+
+        return isinstance(size, int) and size in (
+            self.boxed_size,
+            (self.boxed_size + 7) & ~7,
+        )
+
+    def descriptor(self, *, boxed_size: int | None = None) -> dict[str, Any]:
         """Return the canonical JSON-compatible validated-layout descriptor."""
 
         return {
             "codec": self.codec_id,
             "il2cpp_type": self.il2cpp_type,
             "payload_size": self.payload_size,
-            "boxed_size": self.boxed_size,
+            "boxed_size": self.boxed_size if boxed_size is None else boxed_size,
             "fields": [
                 {
                     "name": member.name,
@@ -70,32 +78,38 @@ class NativeStructCodec:
         }
 
 
+def _integer_vector_codec(*, dimensions: int, unsigned: bool) -> NativeStructCodec:
+    name = f"{'Uint' if unsigned else 'Int'}{dimensions}"
+    axes = "xyzw"[:dimensions]
+    payload_size = 4 * dimensions
+    return NativeStructCodec(
+        codec_id=f"via.{name}.v1",
+        schema_types=(name,),
+        il2cpp_type=f"via.{name}",
+        payload_size=payload_size,
+        boxed_size=0x10 + payload_size,
+        layout_members=tuple(
+            NativeLayoutMember(
+                name=axis,
+                type_name="System.UInt32" if unsigned else "System.Int32",
+                offset=4 * index,
+            )
+            for index, axis in enumerate(axes)
+        ),
+        binary_format="<" + ("I" if unsigned else "i") * dimensions,
+        json_members=tuple(NativeJsonMember(name=axis) for axis in axes),
+        schema_alignment=4 if dimensions > 2 else None,
+    )
+
+
 NATIVE_STRUCT_CODECS: tuple[NativeStructCodec, ...] = (
-    NativeStructCodec(
-        codec_id="via.Int2.v1",
-        schema_types=("Int2",),
-        il2cpp_type="via.Int2",
-        payload_size=8,
-        boxed_size=0x18,
-        layout_members=(
-            NativeLayoutMember("x", "System.Int32", 0),
-            NativeLayoutMember("y", "System.Int32", 4),
-        ),
-        binary_format="<ii",
-        json_members=(NativeJsonMember("x"), NativeJsonMember("y")),
-    ),
-    NativeStructCodec(
-        codec_id="via.Uint2.v1",
-        schema_types=("Uint2",),
-        il2cpp_type="via.Uint2",
-        payload_size=8,
-        boxed_size=0x18,
-        layout_members=(
-            NativeLayoutMember("x", "System.UInt32", 0),
-            NativeLayoutMember("y", "System.UInt32", 4),
-        ),
-        binary_format="<II",
-        json_members=(NativeJsonMember("x"), NativeJsonMember("y")),
+    *(
+        _integer_vector_codec(
+            dimensions=dimensions,
+            unsigned=unsigned,
+        )
+        for dimensions in (2, 3, 4)
+        for unsigned in (False, True)
     ),
     NativeStructCodec(
         codec_id="via.Range.v1",
@@ -248,7 +262,8 @@ def collect_validated_native_struct_layout(
     type_flags = obj.get("flags")
     if type_flags is not None and not _flag_is_set(type_flags, "SequentialLayout"):
         return None
-    if _parse_metadata_integer(obj.get("size")) != codec.boxed_size:
+    boxed_size = _parse_metadata_integer(value=obj.get("size"))
+    if not codec.accepts_boxed_size(size=boxed_size):
         return None
 
     fields = obj.get("fields")
@@ -281,7 +296,19 @@ def collect_validated_native_struct_layout(
         elif field.get("type") != class_name:
             return None
 
-    return class_name, codec.descriptor()
+    return class_name, codec.descriptor(boxed_size=boxed_size)
+
+
+def _validated_descriptor(
+    codec: NativeStructCodec, descriptor: Any
+) -> dict[str, Any] | None:
+    if not isinstance(descriptor, dict):
+        return None
+    boxed_size = descriptor.get("boxed_size")
+    if not codec.accepts_boxed_size(size=boxed_size):
+        return None
+    expected = codec.descriptor(boxed_size=boxed_size)
+    return expected if descriptor == expected else None
 
 
 def normalize_native_struct_layouts(raw: Any) -> dict[str, dict[str, Any]]:
@@ -294,8 +321,11 @@ def normalize_native_struct_layouts(raw: Any) -> dict[str, dict[str, Any]]:
         codec = _CODECS_BY_IL2CPP_TYPE.get(type_name)
         if codec is None:
             continue
-        expected = codec.descriptor()
-        if descriptor == expected:
+        expected = _validated_descriptor(
+            codec=codec,
+            descriptor=descriptor,
+        )
+        if expected is not None:
             normalized[type_name] = expected
     return normalized
 
@@ -323,7 +353,13 @@ def resolve_native_struct_codec(
     codec = registered_native_struct_codec(field)
     if codec is None or not isinstance(validated_layouts, dict):
         return None
-    if validated_layouts.get(codec.il2cpp_type) != codec.descriptor():
+    if (
+        _validated_descriptor(
+            codec=codec,
+            descriptor=validated_layouts.get(codec.il2cpp_type),
+        )
+        is None
+    ):
         return None
     return codec
 

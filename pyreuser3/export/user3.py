@@ -9,6 +9,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from .fields import UnknownFieldWidth
 from ..core import BinaryReader, PACK_JSON_FORMAT, PACK_JSON_VERSION, ParseError, align
 from ..schema import is_bitset_class
 from ..usr_container import detect_usr_layout
@@ -196,7 +197,14 @@ class ExporterUser3ParserMixin:
                         "reason": str(exc),
                     }
                 )
-                min_skip = self._estimate_min_instance_size(cls)
+                # An unknown element width makes the next instance boundary
+                # unknowable, even when the minimum assumes an empty array.
+                if isinstance(exc, UnknownFieldWidth):
+                    break
+                try:
+                    min_skip = self._estimate_min_instance_size(cls=cls)
+                except ParseError:
+                    break
                 next_pos = min(reader.size, start_pos + min_skip)
                 if next_pos <= start_pos:
                     break
