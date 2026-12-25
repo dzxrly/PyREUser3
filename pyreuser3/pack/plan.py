@@ -18,7 +18,6 @@ from .container import (
 )
 from .models import (
     ExternalUserdataSpec,
-    InstanceRef,
     InstanceSpec,
     PackError,
 )
@@ -32,9 +31,6 @@ class PackerPlanMixin(PackerValueMixin):
     def _plan_repack_input(self, data: Any) -> list[int]:
         """Validate one repack document and commit its binary-writing plan."""
 
-        if not isinstance(data, dict) or "_format" not in data:
-            raise PackError("packing requires repack JSON; readable JSON is read-only")
-        self._reject_unsupported_sections(data)
         container = parse_repack_container(data=data)
         instances_raw = data.get("_instances")
         if not isinstance(instances_raw, dict):
@@ -52,20 +48,6 @@ class PackerPlanMixin(PackerValueMixin):
         validate_resource_metadata(container, self.instances)
         self.container = container
         return roots
-
-    @staticmethod
-    def _reject_unsupported_sections(data: dict[str, Any]) -> None:
-        """Fail before planning when export recorded non-rebuildable source data."""
-
-        unsupported = data.get("_unsupported", [])
-        if not unsupported:
-            return
-        if not isinstance(unsupported, list):
-            raise PackError("pack JSON _unsupported must be an array")
-        raise PackError(
-            "pack JSON contains original data sections that the current "
-            f"writer cannot rebuild: {unsupported}"
-        )
 
     def _parse_dense_instance_ids(
         self, instances_raw: dict[str, Any]
@@ -153,14 +135,15 @@ class PackerPlanMixin(PackerValueMixin):
             fields = entry.get("fields", {})
             if not isinstance(fields, dict):
                 raise PackError(f"instance {idx} fields must be an object")
-            self._validate_known_fields(idx, spec.class_def, fields)
-            before_count = len(self.instances)
-            spec.fields = self._prepare_fields(spec.class_def, fields)
-            if len(self.instances) != before_count:
-                raise PackError(
-                    f"instance {idx} contains embedded object data; "
-                    "pack JSON object fields must use ref_instance_id"
-                )
+            spec.fields = self._prepare_fields(
+                class_def=spec.class_def,
+                raw_fields=fields,
+            )
+            self._validate_known_fields(
+                idx=idx,
+                class_def=spec.class_def,
+                raw_fields=fields,
+            )
 
     def _parse_pack_instance_ids(self, instances_raw: dict[str, Any]) -> list[int]:
         """Parse pack instance ids.
@@ -208,7 +191,7 @@ class PackerPlanMixin(PackerValueMixin):
             raise PackError("pack JSON must contain a _roots array")
         roots: list[int] = []
         for raw_root in raw_roots:
-            if not isinstance(raw_root, int):
+            if type(raw_root) is not int:
                 raise PackError(f"root instance id must be int: {raw_root!r}")
             if raw_root not in known_ids:
                 raise PackError(f"root references missing instance: {raw_root}")
@@ -253,7 +236,7 @@ class PackerPlanMixin(PackerValueMixin):
         if isinstance(value, dict):
             if "ref_instance_id" in value:
                 ref_id = value.get("ref_instance_id")
-                if not isinstance(ref_id, int):
+                if type(ref_id) is not int:
                     raise PackError(f"{path}.ref_instance_id must be int")
                 extra = sorted(k for k in value if k != "ref_instance_id")
                 if extra:
@@ -327,95 +310,9 @@ class PackerPlanMixin(PackerValueMixin):
         Raises:
             PackError: JSON input could not be represented safely as .user.3 binary data.
         """
-        allowed = {field.name or "unnamed" for field in class_def.fields}
+        allowed = class_def.fields_by_key
         unknown = sorted(key for key in raw_fields if key not in allowed)
         if unknown:
             raise PackError(
                 f"instance {idx} ({class_def.name}) contains unknown fields: {unknown}"
             )
-
-    def _normalize_roots(self, data: Any) -> list[Any]:
-        """Normalize roots.
-
-        The method validates JSON shape before mutating instance plans so invalid edits fail
-        early with actionable errors.
-
-        Args:
-            data (Any): JSON tree or binary payload consumed by this conversion step.
-
-        Returns:
-            list[Any]: Normalized JSON list ready for later traversal or packing.
-
-        Raises:
-            PackError: JSON input could not be represented safely as .user.3 binary data.
-        """
-        if isinstance(data, list):
-            return data
-        if isinstance(data, dict):
-            return [data]
-        raise PackError("top-level JSON must be an object or a list of objects")
-
-    def _plan_node(self, node: Any, expected_class: str | None = None) -> int:
-        """Plan node.
-
-        The method validates JSON shape before mutating instance plans so invalid edits fail
-        early with actionable errors.
-
-        Args:
-            node (Any): Export tree node or scalar value being unwrapped.
-            expected_class (str | None): Optional class name expected by the surrounding field schema.
-
-        Returns:
-            int: Integer decoded from input data, metadata, or the command-line option being parsed.
-
-        Raises:
-            PackError: JSON input could not be represented safely as .user.3 binary data.
-        """
-        class_name, fields = self._unwrap_node(node, expected_class)
-        field_names = (
-            {key for key in fields if isinstance(key, str)}
-            if isinstance(fields, dict)
-            else None
-        )
-        resolved = self.typedb.get_class_for_fields(class_name, field_names=field_names)
-        if resolved is None:
-            raise PackError(f"class not found in schema: {class_name}")
-        class_hash, class_def = resolved
-        spec = InstanceSpec(class_hash=class_hash, class_def=class_def)
-        spec.fields = self._prepare_fields(class_def, fields)
-        instance_id = len(self.instances)
-        # Preserve instance numbering and reference identity; RSZ object links depend on
-        # these indexes remaining stable.
-        self.instances.append(spec)
-        return instance_id
-
-    def _unwrap_node(self, node: Any, expected_class: str | None) -> tuple[str, Any]:
-        """Extract class name and field payload from an exported tree node.
-
-        The method validates JSON shape before mutating instance plans so invalid edits fail
-        early with actionable errors.
-
-        Args:
-            node (Any): Export tree node or scalar value being unwrapped.
-            expected_class (str | None): Optional class name expected by the surrounding field schema.
-
-        Returns:
-            tuple[str, Any]: Resolved class name together with the node payload to process.
-
-        Raises:
-            PackError: JSON input could not be represented safely as .user.3 binary data.
-        """
-        if isinstance(node, dict):
-            class_keys = [
-                k
-                for k in node.keys()
-                if isinstance(k, str) and k in self.typedb.name_to_hash
-            ]
-            if len(class_keys) == 1 and len(node) == 1:
-                key = class_keys[0]
-                return key, node[key]
-        if expected_class:
-            # Follow schema field layout exactly so alignment, padding, and unknown data
-            # remain binary-compatible.
-            return expected_class, node
-        raise PackError(f"cannot infer class for node: {node!r}")

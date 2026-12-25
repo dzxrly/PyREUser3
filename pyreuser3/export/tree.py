@@ -149,24 +149,6 @@ class ExporterTreeMixin:
             return 2
         return 1
 
-    def _simplify_value_object(self, value: Any) -> Any:
-        """Simplify value object.
-
-        The method keeps parsing, metadata lookup, and JSON shaping explicit so incomplete
-        templates can still produce inspectable output.
-
-        Args:
-            value (Any): Value to parse, normalize, compare, or serialize.
-
-        Returns:
-            Any: Normalized value ready for the next parse, export, post-processing, or pack step.
-        """
-        if isinstance(value, dict) and len(value) == 1 and "_Value" in value:
-            field_value = value["_Value"]
-            if not has_readable_bitset(value=field_value):
-                return field_value
-        return value
-
     def _resolve_compact_value(
         self,
         value: Any,
@@ -174,40 +156,15 @@ class ExporterTreeMixin:
         depth: int,
         visited: set[int],
     ) -> Any:
-        """Resolve compact value.
+        """Resolve a readable field value without an instance metadata table."""
 
-        The method keeps parsing, metadata lookup, and JSON shaping explicit so incomplete
-        templates can still produce inspectable output.
-
-        Args:
-            value (Any): Value to parse, normalize, compare, or serialize.
-            idx_map (dict[int, dict[str, Any]]): Mapping used to resolve related metadata.
-            depth (int): Remaining recursive expansion depth for reference traversal.
-            visited (set[int]): Set of instance indexes already seen on the current traversal path.
-
-        Returns:
-            Any: Normalized value ready for the next parse, export, post-processing, or pack step.
-        """
-        if isinstance(value, dict):
-            if "ref_instance_id" in value and isinstance(value["ref_instance_id"], int):
-                target_idx = value["ref_instance_id"]
-                if depth <= 0:
-                    return {"ref_instance_id": target_idx}
-                # Keep a reference instead of expanding the target again to prevent
-                # infinite recursion in cyclic object graphs.
-                return self._build_compact_tree(
-                    target_idx, idx_map, depth - 1, set(visited)
-                )
-            out: dict[str, Any] = {}
-            for k, v in value.items():
-                out[k] = self._resolve_compact_value(v, idx_map, depth, set(visited))
-            return out
-        if isinstance(value, list):
-            return [
-                self._resolve_compact_value(v, idx_map, depth, set(visited))
-                for v in value
-            ]
-        return value
+        return self._resolve_compact_value_with_info(
+            value=value,
+            idx_map=idx_map,
+            depth=depth,
+            instance_info_map=None,
+            visited=visited,
+        )
 
     def _build_compact_tree(
         self,
@@ -309,15 +266,8 @@ class ExporterTreeMixin:
         resolved = self._resolve_compact_value_with_info(
             fields, idx_map, depth, instance_info_map, visited
         )
-        resolved = self._simplify_value_object(resolved)
-
-        if isinstance(resolved, dict):
-            node_value: Any = resolved
-        else:
-            # Wrap scalar or non-dict results in a value field so every tree node keeps a consistent object shape.
-            node_value = {"value": resolved}
-
-        return {class_name: node_value}
+        # Keep _Value until enum processing has used its declared field type.
+        return {class_name: resolved}
 
     def _resolve_compact_value_with_info(
         self,
@@ -344,14 +294,17 @@ class ExporterTreeMixin:
             Any: Normalized value ready for the next parse, export, post-processing, or pack step.
         """
         if isinstance(value, dict):
-            if "ref_instance_id" in value and isinstance(value["ref_instance_id"], int):
-                target_idx = value["ref_instance_id"]
+            target_idx = value.get("ref_instance_id")
+            if len(value) == 1 and type(target_idx) is int:
+                # The null slot and signed null sentinel never require expansion.
+                if target_idx in (0, -1):
+                    return None
                 if depth <= 0:
                     return {"ref_instance_id": target_idx}
                 return self._build_compact_tree(
-                    target_idx,
-                    idx_map,
-                    depth - 1,
+                    idx=target_idx,
+                    idx_map=idx_map,
+                    depth=depth - 1,
                     instance_info_map=instance_info_map,
                     visited=set(visited),
                 )

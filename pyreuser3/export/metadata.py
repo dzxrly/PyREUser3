@@ -12,8 +12,89 @@ from typing import Any
 
 from ..core import ParseError, enum_storage_type_from_size
 from ..enum_codec import enum_member_for_value, is_probable_flags_enum
+from ..field_codecs import enum_type_candidates
 from ..native_structs import normalize_native_struct_layouts
 from ..rich_ui import get_console
+from ..schema import ClassDef, FieldDef, TypeDB
+
+
+def _expanded_struct_paths(
+    typedb: TypeDB,
+    class_def: ClassDef,
+    layouts: dict,
+    ancestors: tuple[str, ...] = (),
+) -> list[tuple[str, ...]] | None:
+    """Replay the template generator's immediate-parent prefixes only on an exact match."""
+    if class_def.name in ancestors or not class_def.fields:
+        return None
+    layout = layouts.get(class_def.name)
+    if layout is None:
+        # Leaf classes come directly from the template. A second flattened
+        # level without declarations would leave the original path ambiguous.
+        if class_def.numbered_fields or any(
+            not item.name
+            or item.name.startswith("STRUCT_")
+            or (item.field_type == "Struct" and not item.is_array)
+            for item in class_def.fields
+        ):
+            return None
+        return [(item.name,) for item in class_def.fields]
+
+    crc, members = layout
+    if crc != class_def.crc:
+        return None
+    paths = []
+    fields = iter(class_def.fields)
+    for name, code, original, array in members:
+        if code != "Struct" or array:
+            item = next(fields, None)
+            # The generator replaces an array or List<T> with its element type.
+            if (
+                item is None
+                or item.name != name
+                or item.field_type != code
+                or item.is_array != array
+            ):
+                return None
+            if item.original_type != original and (
+                not array
+                or original
+                not in (
+                    f"{item.original_type}[]",
+                    f"System.Collections.Generic.List`1<{item.original_type}>",
+                )
+            ):
+                return None
+            paths.append((name,))
+            continue
+
+        child = typedb.class_by_name(name=original)
+        if child is None:
+            return None
+        child_paths = _expanded_struct_paths(
+            typedb=typedb,
+            class_def=child,
+            layouts=layouts,
+            ancestors=ancestors + (class_def.name,),
+        )
+        if not child_paths:
+            return None
+        for leaf, path in zip(child.fields, child_paths):
+            item = next(fields, None)
+            # Deeper recursion replaces the prefix instead of appending to it.
+            expected = f"STRUCT_{name}_{leaf.name}" if len(path) == 1 else leaf.name
+            if (
+                item is None
+                or item.name != expected
+                or item.field_type != leaf.field_type
+                or item.original_type != leaf.original_type
+                or item.is_array != leaf.is_array
+                or item.size != leaf.size
+                or item.align != leaf.align
+            ):
+                return None
+            paths.append((name,) + path)
+    return paths if len(paths) == len(class_def.fields) else None
 
 
 class ExporterMetadataMixin:
@@ -249,6 +330,23 @@ class ExporterMetadataMixin:
             raw.get("native_struct_layouts")
         )
 
+        self.readable_struct_paths = {}
+        layouts = raw.get("struct_layouts", {})
+        if getattr(self, "json_format", "readable") == "readable" and layouts:
+            for name in layouts:
+                class_def = self.typedb.class_by_name(name=name)
+                if class_def is None or not class_def.numbered_fields:
+                    continue
+                paths = _expanded_struct_paths(
+                    typedb=self.typedb,
+                    class_def=class_def,
+                    layouts=layouts,
+                )
+                if paths:
+                    self.readable_struct_paths[name] = dict(
+                        zip(class_def.fields_by_key, paths)
+                    )
+
         class_field_fixed_types = raw.get("class_field_fixed_types")
         if isinstance(class_field_fixed_types, dict):
             for cls_name, field_map in class_field_fixed_types.items():
@@ -328,36 +426,26 @@ class ExporterMetadataMixin:
             )
         }
 
-    def _enum_type_candidates_for_lookup(self, type_name: str) -> list[str]:
-        """Yield enum lookup candidates for schema or il2cpp type names."""
-        candidates = [type_name]
-        direct = self.serializable_to_fixed.get(type_name)
-        if direct is not None:
-            candidates.append(direct)
-        if type_name.endswith("_Serializable"):
-            candidates.append(f"{type_name[:-13]}_Fixed")
-        if "Serializable" in type_name:
-            candidates.append(type_name.replace("Serializable", "Fixed"))
-        return list(dict.fromkeys(candidates))
-
     def _resolve_enum_type_for_lookup(self, type_name: str) -> str | None:
         """Resolve a schema enum type name to an available enum lookup key."""
-        if not isinstance(type_name, str) or not type_name:
-            return None
-        for candidate in self._enum_type_candidates_for_lookup(type_name):
+        for candidate in enum_type_candidates(
+            type_name=type_name,
+            serializable_to_fixed=self.serializable_to_fixed,
+        ):
             if candidate in self.enum_lookup:
                 return candidate
         return None
 
-    def _resolve_enum_storage_type(self, field: Any) -> str:
+    def _resolve_enum_storage_type(self, field: FieldDef) -> str | None:
         """Resolve enum storage width from il2cpp metadata or schema size."""
-        original_type = getattr(field, "original_type", "")
-        if isinstance(original_type, str):
-            for candidate in self._enum_type_candidates_for_lookup(original_type):
-                storage_type = self.enum_underlying_types.get(candidate)
-                if storage_type is not None:
-                    return storage_type
-        return enum_storage_type_from_size(int(getattr(field, "size", 0) or 0))
+        for candidate in enum_type_candidates(
+            type_name=field.original_type,
+            serializable_to_fixed=self.serializable_to_fixed,
+        ):
+            storage_type = self.enum_underlying_types.get(candidate)
+            if storage_type is not None:
+                return storage_type
+        return enum_storage_type_from_size(size=field.size)
 
     def _apply_schema_enum_context(self) -> None:
         """Register ordinary schema Enum fields as enum-formatting hints."""
@@ -371,9 +459,14 @@ class ExporterMetadataMixin:
         for class_def in class_defs:
             field_map = self.class_field_fixed_types.setdefault(class_def.name, {})
             for field in class_def.fields:
-                enum_type = self._resolve_enum_type_for_lookup(field.original_type)
+                enum_type = self._resolve_enum_type_for_lookup(
+                    type_name=field.original_type
+                )
                 if enum_type is not None:
-                    field_map.setdefault(field.name or "unnamed", enum_type)
+                    field_map.setdefault(
+                        field.json_key,
+                        enum_type,
+                    )
             if not field_map:
                 self.class_field_fixed_types.pop(class_def.name, None)
 

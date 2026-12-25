@@ -28,7 +28,7 @@ declare const Vue:any;
 type JobStatus="queued"|"running"|"done"|"failed";
 type Language="en"|"zh";
 interface Job{id:string;kind:string;status:JobStatus;createdAt:number;updatedAt:number;logs?:string[];result?:Record<string,any>|null;error?:string|null}
-interface JobsResponse{jobs:Job[];rootDir:string}
+interface JobsResponse{jobs:Job[]}
 const{createApp,computed,nextTick,onMounted,reactive,ref,watch}=Vue;
 
 const I18N={
@@ -153,7 +153,6 @@ createApp({
     const logBox=ref<HTMLElement|null>(null);
     const logRenderState=reactive({jobId:null as string|null,text:""});
     const notice=ref("");
-    const rootDir=ref("");
     const exportForm=reactive({
       inputDir:"",schemaPath:"",outputDir:"",
       il2cppDumpPath:"",treeDepth:"auto",excludeRegexes:"",
@@ -218,7 +217,6 @@ createApp({
     async function refreshJobs(){
       try{
         const data=await requestJson<JobsResponse>("/api/jobs");
-        rootDir.value=data.rootDir;
         mergeJobList(data.jobs);
         if(!activeJobId.value&&jobs.value.length)activeJobId.value=jobs.value[0].id;
         await refreshActive();
@@ -251,7 +249,7 @@ createApp({
     watch(activeJob,()=>{nextTick(renderActiveLog)},{deep:true,immediate:true});
     watch(language,value=>{document.documentElement.lang=htmlLanguage(value);document.title=t("appTitle");nextTick(renderActiveLog)},{immediate:true});
     onMounted(()=>{renderActiveLog();refreshJobs();window.setInterval(refreshJobs,1200)});
-    return{activeJob,activeJobId,activeTotals,busy,connectionLabel,exportForm,formatTime,jobCountLabel,jobName,jobs,language,logBox,notice,pickPath,rootDir,selectJob,selectLanguage,statusLabel,submitExport,t};
+    return{activeJob,activeJobId,activeTotals,busy,connectionLabel,exportForm,formatTime,jobCountLabel,jobName,jobs,language,logBox,notice,pickPath,selectJob,selectLanguage,statusLabel,submitExport,t};
   }
 }).mount("#app");
 """

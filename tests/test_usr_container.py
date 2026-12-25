@@ -1,3 +1,4 @@
+import json
 import struct
 import tempfile
 import unittest
@@ -5,7 +6,9 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
+from pyreuser3.api import REUser3Converter
 from pyreuser3.core import (
+    BinaryReader,
     PACK_JSON_FORMAT,
     PACK_JSON_VERSION,
     ParseError,
@@ -147,6 +150,162 @@ class UsrContainerTests(unittest.TestCase):
         self.typedb = TypeDB({TEST_CLASS_HASH: class_def})
         self.packer = ContainerPacker(self.typedb)
 
+    def test_duplicate_fields_round_trip_and_require_all_numbered_keys(self):
+        shared = FieldDef(
+            name="v",
+            field_type="U8",
+            original_type="",
+            size=1,
+            align=1,
+            is_array=False,
+        )
+        nested = ClassDef(
+            name="app.Pair",
+            crc=0,
+            fields=[
+                replace(shared, name=""),
+                replace(shared, name="unnamed"),
+            ],
+        )
+        owner = ClassDef(
+            name=TEST_CLASS_NAME,
+            crc=TEST_CLASS_CRC,
+            fields=[
+                shared,
+                shared,
+                replace(shared, name="v#1"),
+                replace(
+                    shared,
+                    name="pair",
+                    field_type="Struct",
+                    original_type=nested.name,
+                    size=2,
+                ),
+            ],
+        )
+        self.assertEqual(first=shared.name, second="v")
+        self.assertEqual(
+            first=[item.name for item in owner.fields],
+            second=["v", "v", "v#1", "pair"],
+        )
+        typedb = TypeDB(classes={TEST_CLASS_HASH: owner, 2: nested})
+        exporter = ContainerExporter(
+            typedb=typedb,
+            schema_path=Path("schema.json"),
+        )
+        payload = bytes.fromhex("01 02 03 04 05")
+        entry = exporter._parse_instance(
+            reader=BinaryReader(data=payload),
+            class_hash=TEST_CLASS_HASH,
+        )
+        fields = entry["fields"]
+        self.assertEqual(
+            first=fields,
+            second={
+                "v#2": 1,
+                "v#3": 2,
+                "v#1": 3,
+                "pair": {"unnamed#1": 4, "unnamed#2": 5},
+            },
+        )
+        document = make_repack_document(
+            instances={"0": {"_class": None, "_kind": "null"}, "1": entry},
+            roots=[1],
+        )
+        packer = ContainerPacker(typedb=typedb)
+        self.assertTrue(packer.pack(data=document).endswith(payload))
+        for incomplete in (
+            {"v": 2, "pair": fields["pair"]},
+            {"v#2": 1, "pair": fields["pair"]},
+            {**fields, "pair": {"unnamed": 5}},
+            {**fields, "pair": {"unnamed#2": 5}},
+        ):
+            entry["fields"] = incomplete
+            with (
+                self.subTest(fields=incomplete),
+                self.assertRaisesRegex(
+                    expected_exception=PackError,
+                    expected_regex="duplicate field names.*re-export",
+                ),
+            ):
+                packer.pack(data=document)
+
+    def test_struct_arrays_keep_real_index_and_use_their_own_enum_hints(self):
+        index = {"name": "index", "type": "U8", "size": 1, "original_type": "app.Outer"}
+        schema = {
+            "1": {
+                "name": "app.Owner",
+                "fields": [
+                    index,
+                    {
+                        "name": "items",
+                        "type": "Struct",
+                        "original_type": "app.Item",
+                        "array": True,
+                    },
+                ],
+            },
+            "2": {
+                "name": "app.Item",
+                "fields": [
+                    {**index, "original_type": "app.Inner", "array": True},
+                    {
+                        "name": "flag",
+                        "type": "Bool",
+                        "size": 1,
+                        "original_type": "app.Inner",
+                    },
+                ],
+            },
+        }
+        dump = {
+            "app.Outer": {"parent": "System.Enum", "fields": {"A": {"default": 1}}},
+            "app.Inner": {"parent": "System.Enum", "fields": {"B": {"default": 1}}},
+        }
+        document = make_repack_document(
+            instances={
+                "0": {"_class": None, "_kind": "null"},
+                "1": {
+                    "_class": "app.Owner",
+                    "fields": {"index": 1, "items": [{"index": [1], "flag": True}]},
+                },
+            },
+            roots=[1],
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            schema_path = Path(temp) / "rsz.json"
+            dump_path = Path(temp) / "il2cpp_dump.json"
+            source = Path(temp) / "items.user.3"
+            schema_path.write_text(
+                data=json.dumps(schema),
+                encoding="utf-8",
+            )
+            dump_path.write_text(
+                data=json.dumps(dump),
+                encoding="utf-8",
+            )
+            converter = REUser3Converter(
+                schema_path=schema_path,
+                il2cpp_dump_path=dump_path,
+            )
+            binary = converter.pack(data=document)
+            source.write_bytes(data=binary)
+            readable = converter.parse_file(user3_path=source)
+            repack = converter.parse_pack_file(user3_path=source)
+            expected = {"index": "[1] A", "items": [{"index": ["[1] B"], "flag": True}]}
+            self.assertEqual(
+                first=readable,
+                second=[{"app.Owner": expected}],
+            )
+            self.assertEqual(
+                first=repack["_instances"]["1"]["fields"],
+                second=expected,
+            )
+            self.assertEqual(
+                first=converter.pack(data=repack),
+                second=binary,
+            )
+
     def test_resource_layout_uses_absolute_rsz_data_alignment_and_round_trips(self):
         resource_path = "A/B/C.gpbf"
         document = make_repack_document(
@@ -180,7 +339,10 @@ class UsrContainerTests(unittest.TestCase):
             exporter = ContainerExporter(self.typedb, Path(temp) / "schema.json")
             repack = exporter._parse_user3_pack(source)
 
-        self.assertEqual(repack["_format"], PACK_JSON_FORMAT)
+        self.assertEqual(
+            first=(repack["_format"], repack["_version"]),
+            second=("re_user3_pack_v5", 5),
+        )
         self.assertEqual(repack["_unsupported"], [])
         self.assertEqual(self.packer.pack(repack), binary)
 
@@ -199,7 +361,7 @@ class UsrContainerTests(unittest.TestCase):
 
     def test_usr_and_rsz_userdata_tables_round_trip(self):
         type_hash = 0x0A32D148
-        path = "GameDesign/Test/External.user"
+        path = "{01234567-89AB-CDEF-0123-456789ABCDEF}"
         document = make_repack_document(
             instances={
                 "0": {"_class": None, "_kind": "null", "_hash": "0x00000000", "_crc": "0x00000000"},
@@ -546,25 +708,31 @@ class UsrContainerTests(unittest.TestCase):
                 self.assertEqual(repack["_layout"]["rsz_version"], version)
                 self.assertEqual(self.packer.pack(repack), binary)
 
-    def test_repack_rejects_v3_with_ambiguous_empty_strings(self):
+    def test_repack_rejects_old_or_mismatched_protocol_versions(self):
         document = make_repack_document(
-            instances={
-                "0": {
-                    "_class": None,
-                    "_kind": "null",
-                    "_hash": "0x00000000",
-                    "_crc": "0x00000000",
-                }
-            },
+            instances={"0": {"_class": None, "_kind": "null"}},
             roots=[],
         )
-        document["_format"] = "re_user3_pack_v3"
-        document["_version"] = 3
-        with self.assertRaisesRegex(
-            expected_exception=PackError,
-            expected_regex="Re-export the original",
+        for format_name, version in (
+            ("re_user3_pack_v4", 4),
+            ("re_user3_pack_v4", PACK_JSON_VERSION),
+            (PACK_JSON_FORMAT, 4),
+            (PACK_JSON_FORMAT, 5.0),
+            (PACK_JSON_FORMAT, "5"),
         ):
-            self.packer.pack(data=document)
+            with (
+                self.subTest(
+                    format_name=format_name,
+                    version=version,
+                ),
+                self.assertRaisesRegex(
+                    expected_exception=PackError,
+                    expected_regex=r"Re-export the original \.user\.3 file",
+                ),
+            ):
+                self.packer.pack(
+                    data={**document, "_format": format_name, "_version": version},
+                )
 
     def test_h28_candidate_is_detectable_but_repack_is_blocked(self):
         binary = struct.pack(

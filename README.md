@@ -78,9 +78,11 @@ pyreuser3 pack \
   -p <il2cpp_dump.json>
 ```
 
-The `-p/--il2cpp-dump-path` option is required for export and optional for pack. Pass it
-during pack when enum names or readable native structures need to be resolved back to
-binary values. Raw structure values such as `{"raw": "..."}` can be packed without it.
+The `-p/--il2cpp-dump-path` option is required for export and optional for pack.
+Pass it during pack when enum names or validated native structures need to be
+resolved back to binary values. Fields saved as `{"raw": "...", "type": "..."}`
+pack without it. Both `export` and `pack` accept `-s` or `--schema-path` as
+the sole schema option.
 
 Probe a file or directory without loading game metadata:
 
@@ -103,7 +105,8 @@ pyreuser3-web --port 8765
 
 The Web UI handles `.user.3` and `.user.3.*` export. It does not pack files.
 Its **Tree Depth** field accepts `auto` or a non-negative integer; an explicit
-integer is passed through to readable reference-tree expansion.
+integer is passed through to readable reference-tree expansion. The compatibility
+option `--root-dir` has been removed from `pyreuser3-web`.
 
 ## Python API
 
@@ -132,10 +135,13 @@ converter.pack_file(
 )
 ```
 
-`REUser3Converter` loads schema and il2cpp metadata lazily and caches it for the
-lifetime of that converter. Repeated readable, repack, pack, and patch calls no
-longer rescan large metadata files. Cache entries are invalidated automatically
-when the source path, size, or nanosecond modification time changes; callers that
+`REUser3Converter`, `User3Exporter`, and `User3Packer` accept `schema_path` as
+the sole schema parameter, and `REUser3Converter` takes `user_magic` and
+`rsz_magic` as keyword-only arguments. `REUser3Converter` loads schema and
+il2cpp metadata lazily and caches it for the lifetime of that converter.
+Repeated readable, repack, pack, and patch calls reuse cached metadata without
+rescanning large files. Cache entries are invalidated automatically when the
+source path, size, or nanosecond modification time changes. Callers that
 replace metadata in an unusual way can force a reload with:
 
 ```python
@@ -177,165 +183,70 @@ Enum fields use `[numeric] Name` labels. Scalar flags can expand to arrays of la
 
 ### Breaking changes from 0.8.1 to 0.10.x
 
-Use an updated RSZ_Generator schema for the target game version with canonical
-field names such as `Keys`, `LoopCount`, and `RequestSetIndex`. Re-export
-`Enums_Internal.json` and the affected JSON files from the original game data.
-Use the same schema for export and packing.
+> `repack` is packable and `readable` is read-only. `raw` holds hex bytes. `RGBA` means red, green, blue, and alpha. `NaN` means not a number.
 
-#### Repack format and empty strings
+Re-export JSON from original `.user.3` files with a matching schema, refresh `Enums_Internal.json` from the matching `il2cpp_dump.json`, and reapply edits.
 
-> `_format` identifies the repack JSON format and `_version` is its numeric
-> version. For `String` and `Resource`, the binary length counts 16-bit Unicode
-> (UTF-16) code units, including any trailing terminator.
-
-The packer requires `"_format": "re_user3_pack_v4"` and `"_version": 4`.
-Keep both layout identifiers, `_layout.usr` and `_layout.rsz_header`, as exported.
-Earlier exports collapsed both empty encodings into `""`. Re-export each original
-`.user.3` file to recover the distinction, then reapply your edits.
-
-| Stored value | `readable` | `repack` |
-| --- | --- | --- |
-| Zero code units | `""` | `null` |
-| One terminator | `""` | `""` |
-| Text followed by a terminator | `"abc"` | `"abc"` |
-
-This applies to each scalar and array element. In Python, `read_len_utf16()`
-returns `None` for zero length, which becomes JSON `null` in `repack`.
-Replace either empty value with a string to enter text. Register new
-`Resource` paths in `_usr.resources`.
-
-#### Enum values and fixed IDs
-
-`Enums_Internal.json`, `readable` and `repack` now use each enum's declared width
-and signedness, including `_Fixed` IDs. For example, `0xB6EA5200` is `-1226157568`
-for a signed 32-bit enum and `3068809728` for an unsigned 32-bit enum. If the
-underlying type is missing or unrecognized, the original integer is preserved.
-
-Update scripts that match IDs by number. Packing preserves the original bit pattern.
-
-#### KeyFrame and LoopCount
-
-> `via.KeyFrame` is the RE Engine keyframe value type, and `LoopCount` is the
-> 4-byte loop-count field on `via.AnimationCurve` and `via.AnimationCurve3D`.
-> `Value` is the curve value (32-bit float). `CurveType` is the interpolation
-> mode, stored as a signed 16-bit integer even for unknown enum values.
-> `Time` and the incoming (`InNormalY`, `InNormalX`) and outgoing
-> (`OutNormalY`, `OutNormalX`) tangent components are 16-bit floats.
-> The binary layout is little-endian, with Y before X in each tangent.
-> `Count` and `High16` hold the low and high 16 bits of `LoopCount`,
-> respectively. Each accepts integers from 0 to 65535.
-
-In both `readable` and `repack`, each scalar keyframe or array element now
-exports as the object shown below. The schema must specify `type=KeyFrame`,
-`original_type=via.KeyFrame`, `size=16`, and `align=16`. PyREUser3 checks
-the layout against the matching `il2cpp_dump.json`. A layout mismatch or a
-non-finite float leaves the entire frame in `raw` form to preserve every bit.
-
-```json
-{
-  "Value": 1.5,
-  "CurveType": 2,
-  "Time": 0.25,
-  "InNormalY": 0.0,
-  "InNormalX": -1.0,
-  "OutNormalY": 0.0,
-  "OutNormalX": 1.0
-}
-```
-
-`readable` is read-only and rounds floats to four decimal places by default.
-Pass `round_floats=False` to `user3_to_json()` for full precision.
-To change a curve, edit the unrounded fields in `repack`
-and pass the complete document to `pack()`.
-
-On `via.AnimationCurve`, `via.AnimationCurve3D`, and their direct subclasses
-with matching layouts, `LoopCount` still occupies 4 bytes. A value such as
-`{"Count": 3, "High16": 0}` requires both fields when packing.
-When changing the loop count, modify only `Count` and preserve `High16`.
-
-Native loop-count handling requires the exact field name `LoopCount`. JSON keys
-follow the selected schema, including unresolved placeholders such as `v2`.
-
-#### Bitset output
-
-PyREUser3 now leaves the interpretation of `ace.Bitset` and ``ace.Bitset`1<T>`` to
-the caller, even when `T` is a known enum. The packer no longer accepts Bitset labels.
-
-The enum context no longer contains `bitset_rules`. Scripts that imported
-`generic_arguments`, `bitset_enum_type`, `decode_bitset`, or `encode_bitset`
-from `pyreuser3.enum_codec` must now interpret the bit positions themselves.
-
-> `_BitIndices` lists set bits in ascending order, starting at zero. Bit 0 is the
-> least significant bit of the first 32-bit word. Bit 32 starts the second word.
-> `_MaxElement` is the declared capacity. Bits beyond it are retained.
-> `_WordCount` is the number of stored words, so `[]` and `[0]` remain distinct.
-
-For the word `0x6A` (106), the read-only `readable` tree keeps the class name
-inside the original field.
-
-```json
-{
-  "_StageBit": {
-    "ace.Bitset`1<app.FieldDef.STAGE>": {
-      "_BitIndices": [1, 3, 5, 6],
-      "_MaxElement": 7,
-      "_WordCount": 1
-    }
-  }
-}
-```
-
-> In a `repack` instance, `_class` identifies the original type and `fields` holds
-> its data. `_Value` contains the raw unsigned 32-bit words, including trailing zeros.
-
-The same Bitset appears in the `repack` instance table as follows (excerpt).
-Only the full `repack` document can be packed.
-
-```json
-{
-  "_class": "ace.Bitset`1<app.FieldDef.STAGE>",
-  "fields": {
-    "_Value": [106],
-    "_MaxElement": 7
-  }
-}
-```
+| Area | Change |
+| --- | --- |
+| Format | Use `"_format": "re_user3_pack_v5"` and `"_version": 5`, keeping `_layout.usr` and `_layout.rsz_header`. Do not just edit the version markers. |
+| Options | Use `schema_path` in Python (`user_magic` and `rsz_magic` keyword-only on `REUser3Converter`), `-s`/`--schema-path` in the command line, and no `--root-dir` in `pyreuser3-web`. |
+| Strings | `String`, `Resource`, and `RuntimeType` export zero length as `""` (`readable`) or `null` (`repack`), and one terminator as `""`. `C8` stays `raw`. Register new `Resource` paths in `_usr.resources`. |
+| Numerics | `Color` uses four `RGBA` ints, `Position` three doubles, and `Vec2`/`Vec3` four floats. Non-finite values stay `raw`. Numeric `NaN` and infinity fail on pack. |
+| Keys | `repack` keeps `#1`, `#2`, ... suffixes. `readable` restores nested paths when dump metadata validates, otherwise keeps `#`. Real `index` stays. |
+| Enums | Declared width and signedness apply throughout. Undeclared enums keep raw integers. |
+| Curves | Validated `via.KeyFrame` exports an object (`raw` otherwise). Validated `LoopCount` uses `Count` and `High16` (`raw` without validated metadata). |
+| `Bitset` | Output uses raw indices (`readable`) or words (`repack`), rejecting enum labels. |
 
 ### Repack layout
 
-Repack exports use
-`re_user3_pack_v4`, which records the independently detected USR outer layout, RSZ
-header family, and numeric RSZ version while preserving resource and userdata
-dependency tables. Layout candidates and their read/repack capability status are
-declared in `pyreuser3/usr_layouts.py`; RSZ field definitions still come from the
-supplied REFramework-compatible schema. The verified modern header family accepts
+Repack exports use `re_user3_pack_v5` (`"_version": 5`), which records the
+independently detected USR outer layout, RSZ header family, and numeric RSZ
+version while preserving resource and userdata dependency tables. Layout
+candidates and their read/repack capability status are declared in
+`pyreuser3/usr_layouts.py`, and RSZ field definitions come from the supplied
+REFramework-compatible schema. The `repack` JSON version `5` is separate from
+the physical game-file versions below. The verified modern header family accepts
 structurally valid RSZ v4+ files and preserves their original version instead of
 forcing MHWS version 16. For this family, offset values remain relative to the RSZ
-section, but the userdata and data targets are aligned to absolute 16-byte file
-positions. Readable export accepts alignment-only deviations, and the probe API
-reports them as structured warnings. Repack export records the same diagnostics in
-`_warnings` and blocks packing through `_unsupported` until the layout is verified.
-Experimental physical H28 and legacy RSZ v3 candidates are read-only until real
-fixtures validate byte-for-byte repacking.
+section, while the userdata and data targets are aligned to absolute 16-byte
+file positions. Readable export accepts alignment-only deviations, and the probe
+API reports them as structured warnings. Repack export records the same
+diagnostics in `_warnings` and blocks packing through `_unsupported` until the
+layout is verified. Experimental physical H28 and legacy RSZ v3 candidates are
+read-only until real fixtures validate byte-for-byte repacking.
 
-Fixed-width RE Engine value types use a game-independent, declarative codec registry.
-Supported codecs currently include `via.Int2`, `via.Uint2`, `via.Range`, `via.RangeI`,
-`via.Sphere`, and `via.KeyFrame` (including scalar and array fields), alongside
-native `LoopCount` handling on matching `via.AnimationCurve` and
-`via.AnimationCurve3D` types. A codec is enabled only when the
-active il2cpp dump exactly validates the value type's parent, boxed size, member types,
-and member offsets, and the schema independently agrees on the original type and payload
-size. Matching values are exported as named JSON objects, for example
-`{"x": 10, "y": 20}` or `{"pos": [1.0, 2.0, 3.0], "r": 4.0}`.
-Missing or mismatched signatures leave scalars and array elements in `raw`
-form for lossless repacking.
+Fixed-width RE Engine value types use a game-agnostic, declarative codec
+registry with no game allowlist. Supported codecs currently include `via.Int2`,
+`via.Uint2`, `via.Int3`, `via.Uint3`, `via.Int4`, `via.Uint4`, `via.Range`,
+`via.RangeI`, `via.Sphere`, and `via.KeyFrame` (scalar and array fields),
+alongside native `LoopCount` handling on matching `via.AnimationCurve` and
+`via.AnimationCurve3D` types. Integer vectors use JSON keys `x` and `y` for 2D
+values, adding `z` for 3D and `w` for 4D, such as `{"x": 10, "y": 20}`. Matching
+values export as named JSON objects, for example
+`{"pos": [1.0, 2.0, 3.0], "r": 4.0}` for `via.Sphere`. A codec is enabled only
+when the active `il2cpp_dump.json` exactly validates the value type's parent,
+layout flags (when present), runtime boxed size, member names, member types, and
+member offsets, and the schema independently agrees on the field type, original
+type, file payload size, and required alignment (`4` for 3D and 4D integer
+vectors, `16` for `via.KeyFrame`). File payload size and runtime boxed size are
+checked separately. For example, `via.Int3` (and `via.Uint3`) requires a
+12-byte file payload, while its runtime boxed size in the dump may be 28 bytes
+or 8-byte-aligned 32 bytes. Unknown types, mismatched layouts, or fields without
+validated metadata preserve equal-length `raw` bytes (`{"raw": "...", "type": "..."}`)
+that pack without validated metadata once length matches. For `Struct` fields
+with `size=1`, the 1-byte size acts as a schema placeholder, so missing, empty,
+or nesting-limit (4 levels) elements have no confirmed byte width and fail.
+Empty `Struct` arrays remain supported.
 
-Modern files may use signed `-1` as an explicit null `Object` reference; repack
-preserves that sentinel while continuing to reject every other missing instance
-ID. Fixed-width arrays above one million elements are kept compactly as
-`_raw_array_count` plus `_raw_array_hex`. This representation is intentionally
-opaque but lossless, avoids expanding millions of Python integers, and validates
-the count/payload length before packing.
+Modern files may use signed `-1` as an explicit null `Object` reference.
+`readable` exports null references `0` and `-1` as JSON `null`, while `repack`
+preserves the original reference ID and continues to reject every other invalid
+or missing instance ID. Fixed-width arrays above one million elements are kept
+compactly as `_raw_array_count` plus `_raw_array_hex`. `_raw_array_hex` contains
+only the actual span from the first item through the last item, including
+inter-item padding, while initial alignment padding after the 4-byte count is
+recomputed during reading and writing and validated before packing.
 
 For stable patch-and-repack workflows, use `patch_file()` or `parse_pack_file()`:
 

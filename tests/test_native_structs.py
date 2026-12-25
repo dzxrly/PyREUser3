@@ -78,6 +78,19 @@ class NativeStructHarness(
         self.member_lookup = {}
         self.enum_flags = set()
 
+    def pack_json_field(self, field, value):
+        prepared = self._prepare_field_value(
+            field_def=field,
+            raw_value=json.loads(s=json.dumps(obj=value)),
+        )
+        writer = BinaryWriter()
+        self._write_field(
+            writer=writer,
+            field_def=field,
+            value=prepared,
+        )
+        return writer.data
+
 
 class NativeStructTests(unittest.TestCase):
     def test_registry_validates_all_layouts_with_or_without_flags(self):
@@ -132,6 +145,72 @@ class NativeStructTests(unittest.TestCase):
                     collect_validated_native_struct_layout(codec.il2cpp_type, entry)
                 )
 
+    def test_int3_box_padding_never_changes_the_file_payload(self):
+        codec = next(c for c in NATIVE_STRUCT_CODECS if c.il2cpp_type == "via.Int3")
+        field = make_field(codec=codec)
+        entry = make_il2cpp_entry(codec=codec)
+        payload = bytes.fromhex("ffffffff 02000000 03000000")
+        for size in (0x1C, 0x20):
+            with self.subTest(size=size):
+                entry["size"] = f"{size:x}"
+                name, descriptor = collect_validated_native_struct_layout(
+                    class_name=codec.il2cpp_type,
+                    obj=entry,
+                )
+                layouts = normalize_native_struct_layouts(raw={name: descriptor})
+                self.assertEqual(
+                    first=layouts[name]["boxed_size"],
+                    second=size,
+                )
+                harness = NativeStructHarness(layouts=layouts)
+                value = harness._parse_scalar(
+                    reader=BinaryReader(data=payload),
+                    field=field,
+                )
+                self.assertEqual(
+                    first=value,
+                    second={"x": -1, "y": 2, "z": 3},
+                )
+                self.assertEqual(
+                    first=harness.pack_json_field(
+                        field=field,
+                        value=value,
+                    ),
+                    second=payload,
+                )
+
+    def test_invalid_int3_box_size_falls_back_to_raw(self):
+        codec = next(c for c in NATIVE_STRUCT_CODECS if c.il2cpp_type == "via.Int3")
+        name = codec.il2cpp_type
+        field = make_field(codec=codec)
+        entry = make_il2cpp_entry(codec=codec)
+        entry["size"] = "1e"
+        self.assertIsNone(
+            obj=collect_validated_native_struct_layout(
+                class_name=codec.il2cpp_type,
+                obj=entry,
+            )
+        )
+        descriptor = codec.descriptor()
+        descriptor["boxed_size"] = 0x1E
+        self.assertFalse(expr=normalize_native_struct_layouts(raw={name: descriptor}))
+        payload = bytes.fromhex("ffffffff 02000000 03000000")
+        raw = NativeStructHarness(layouts={name: descriptor})._parse_scalar(
+            reader=BinaryReader(data=payload),
+            field=field,
+        )
+        self.assertEqual(
+            first=raw,
+            second={"raw": payload.hex(), "type": "Int3"},
+        )
+        self.assertEqual(
+            first=NativeStructHarness().pack_json_field(
+                field=field,
+                value=raw,
+            ),
+            second=payload,
+        )
+
     def test_normalizer_rejects_tampered_cached_descriptors(self):
         layouts = validated_layouts()
         tampered = copy.deepcopy(layouts)
@@ -166,6 +245,22 @@ class NativeStructTests(unittest.TestCase):
             "via.Uint2": (
                 {"x": 7, "y": 4_000_000_000},
                 struct.pack("<II", 7, 4_000_000_000),
+            ),
+            "via.Int3": (
+                {"x": -1, "y": 2, "z": -3},
+                bytes.fromhex("ffffffff 02000000 fdffffff"),
+            ),
+            "via.Uint3": (
+                {"x": 1, "y": 2, "z": 0xFFFFFFFF},
+                bytes.fromhex("01000000 02000000 ffffffff"),
+            ),
+            "via.Int4": (
+                {"x": 1, "y": -2, "z": 3, "w": -4},
+                bytes.fromhex("01000000 feffffff 03000000 fcffffff"),
+            ),
+            "via.Uint4": (
+                {"x": 1, "y": 2, "z": 3, "w": 0x80000000},
+                bytes.fromhex("01000000 02000000 03000000 00000080"),
             ),
             "via.Range": (
                 {"s": -1.5, "r": 3.25},
@@ -222,6 +317,22 @@ class NativeStructTests(unittest.TestCase):
             FieldDef("value", "Data", codec.il2cpp_type, 8, 4, False),
             FieldDef("value", "Int2", "app.NotInt2", 8, 4, False),
             FieldDef("value", "Int2", codec.il2cpp_type, 4, 4, False),
+            FieldDef(
+                name="value",
+                field_type="Int3",
+                original_type="via.Int3",
+                size=16,
+                align=4,
+                is_array=False,
+            ),
+            FieldDef(
+                name="value",
+                field_type="Uint4",
+                original_type="via.Uint4",
+                size=16,
+                align=16,
+                is_array=False,
+            ),
         )
         for field in cases:
             payload = bytes(range(field.size))
@@ -244,7 +355,7 @@ class NativeStructTests(unittest.TestCase):
 
         self.assertEqual(value, {"raw": payload.hex(), "type": "Range"})
 
-    def test_old_raw_scalar_json_packs_without_validated_metadata(self):
+    def test_raw_scalar_json_packs_without_validated_metadata(self):
         codec = NATIVE_STRUCT_CODECS[0]
         field = make_field(codec)
         payload = struct.pack("<ii", 12, -9)
@@ -283,7 +394,156 @@ class NativeStructTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(PackError):
                 harness._prepare_field_value(field, value)
 
-    def test_array_decode_encode_and_legacy_raw_items(self):
+    def test_position_array_preserves_double_precision_and_raw_items(self):
+        field = FieldDef(
+            name="_Positions",
+            field_type="Position",
+            original_type="via.Position",
+            size=24,
+            align=8,
+            is_array=True,
+        )
+        harness = NativeStructHarness()
+        finite = bytes.fromhex("010000000000f03f 0000000000000080 00000000000004c0")
+        nonfinite = bytes.fromhex("010000000000f07f") + finite[8:]
+        payload = bytes.fromhex("02000000 00000000") + finite + nonfinite
+        positions = harness._parse_field_value(
+            reader=BinaryReader(data=payload),
+            field=field,
+        )
+        self.assertEqual(
+            first=positions,
+            second=[
+                [1.0000000000000002, -0.0, -2.5],
+                {"raw": nonfinite.hex(), "type": "Position"},
+            ],
+        )
+        self.assertEqual(
+            first=harness.pack_json_field(
+                field=field,
+                value=positions,
+            ),
+            second=payload,
+        )
+
+    def test_float_fields_require_complete_finite_components(self):
+        harness = NativeStructHarness()
+        for field_type, size, value in (
+            ("Position", 24, [0.0] * 6),
+            ("Position", 24, [1.0, math.inf, 2.0]),
+            ("Vec2", 16, [1.0, 2.0]),
+            ("Vec3", 16, [1.0, 2.0, 3.0]),
+            ("F32", 4, math.nan),
+            ("F64", 8, -math.inf),
+        ):
+            field = FieldDef(
+                name="value",
+                field_type=field_type,
+                original_type="",
+                size=size,
+                align=8 if size == 24 else size,
+                is_array=False,
+            )
+            with (
+                self.subTest(
+                    field_type=field_type,
+                    value=value,
+                ),
+                self.assertRaises(expected_exception=PackError),
+            ):
+                harness.pack_json_field(
+                    field=field,
+                    value=value,
+                )
+
+    def test_float_scalars_and_vector_padding_preserve_original_bits(self):
+        harness = NativeStructHarness()
+        for field_type, raw, expected in (
+            ("F32", "00000080", -0.0),
+            ("F64", "0000000000000080", -0.0),
+            ("F32", "0100807f", None),
+            ("F64", "000000000000f0ff", None),
+            ("Vec3", "0000803f 00000040 00004040 00008040", [1.0, 2.0, 3.0, 4.0]),
+            ("Vec3", "0000803f 00000040 00004040 0100807f", None),
+        ):
+            with self.subTest(field_type=field_type, raw=raw):
+                payload = bytes.fromhex(raw)
+                field = FieldDef(
+                    name="value",
+                    field_type=field_type,
+                    original_type="",
+                    size=len(payload),
+                    align=len(payload),
+                    is_array=False,
+                )
+                value = harness._parse_scalar(
+                    reader=BinaryReader(data=payload),
+                    field=field,
+                )
+                self.assertEqual(
+                    first=value,
+                    second=(
+                        {"raw": payload.hex(), "type": field_type}
+                        if expected is None
+                        else expected
+                    ),
+                )
+                self.assertEqual(
+                    first=harness.pack_json_field(
+                        field=field,
+                        value=value,
+                    ),
+                    second=payload,
+                )
+
+    def test_color_array_preserves_rgba_bytes_through_json(self):
+        field = FieldDef(
+            name="_ColorRGB",
+            field_type="Color",
+            original_type="via.Color",
+            size=4,
+            align=4,
+            is_array=True,
+        )
+        harness = NativeStructHarness()
+        payload = bytes.fromhex("03000000 ffd480ff 400000ff ffffffff")
+        colors = harness._parse_field_value(
+            reader=BinaryReader(data=payload),
+            field=field,
+        )
+        self.assertEqual(
+            first=colors,
+            second=[[255, 212, 128, 255], [64, 0, 0, 255], [255, 255, 255, 255]],
+        )
+        self.assertEqual(
+            first=harness.pack_json_field(
+                field=field,
+                value=colors,
+            ),
+            second=payload,
+        )
+
+    def test_color_requires_four_integer_channels(self):
+        field = FieldDef(
+            name="_BloodColor",
+            field_type="Color",
+            original_type="via.Color",
+            size=4,
+            align=4,
+            is_array=False,
+        )
+        harness = NativeStructHarness()
+        for value in ([1.0], [0.0, 0, 0, 0], [0, 0, 0, 256], [True, 0, 0, 0]):
+            with (
+                self.subTest(value=value),
+                self.assertRaises(expected_exception=PackError),
+            ):
+                harness.pack_json_field(
+                    field=field,
+                    value=value,
+                )
+
+    def test_array_decode_encode_and_raw_items(self):
         codec = next(c for c in NATIVE_STRUCT_CODECS if c.il2cpp_type == "via.Range")
         field = make_field(codec, is_array=True)
         values = [{"s": 1.0, "r": 2.0}, {"s": -3.0, "r": 4.5}]
@@ -312,6 +572,16 @@ class NativeStructTests(unittest.TestCase):
         values = {
             "via.Int2": [{"x": -1, "y": 2}, {"x": 3, "y": -4}],
             "via.Uint2": [{"x": 1, "y": 2}, {"x": 3, "y": 4_000_000_000}],
+            "via.Int3": [{"x": -1, "y": 2, "z": 3}, {"x": 4, "y": 5, "z": -6}],
+            "via.Uint3": [{"x": 1, "y": 2, "z": 3}, {"x": 4, "y": 5, "z": 6}],
+            "via.Int4": [
+                {"x": -1, "y": 2, "z": 3, "w": 4},
+                {"x": 5, "y": 6, "z": 7, "w": -8},
+            ],
+            "via.Uint4": [
+                {"x": 1, "y": 2, "z": 3, "w": 4},
+                {"x": 5, "y": 6, "z": 7, "w": 0xFFFFFFFF},
+            ],
             "via.Range": [{"s": 1.0, "r": 2.0}, {"s": -3.0, "r": 4.5}],
             "via.RangeI": [{"s": -10, "r": 20}, {"s": 30, "r": 40}],
             "via.Sphere": [

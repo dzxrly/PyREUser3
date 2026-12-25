@@ -109,9 +109,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     export_parser.add_argument(
         "--schema-path",
-        "--schema-dir",
         "-s",
-        dest="schema_path",
         required=True,
         help="Explicit RE_RSZ schema JSON file path.",
     )
@@ -165,9 +163,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     pack_parser.add_argument(
         "--schema-path",
-        "--schema-dir",
         "-s",
-        dest="schema_path",
         required=True,
         help="Explicit RE_RSZ schema JSON file path.",
     )
@@ -244,7 +240,7 @@ def run_export(args: argparse.Namespace) -> int:
     console.log("Exporting .user.3 files to JSON...")
     exporter = User3Exporter(
         user3_root=args.input_dir,
-        schema_dir=args.schema_path,
+        schema_path=args.schema_path,
         output_root=args.output_dir,
         tree_depth=args.tree_depth,
         exclude_regexes=args.exclude_regex,
@@ -273,7 +269,7 @@ def run_pack(args: argparse.Namespace) -> int:
     console = get_console()
     console.log("Packing JSON files to .user.3...")
     packer = User3Packer(
-        schema_dir=args.schema_path,
+        schema_path=args.schema_path,
         il2cpp_dump_path=args.il2cpp_dump_path or None,
         output_root=args.output_dir,
         user_magic=args.user_magic,

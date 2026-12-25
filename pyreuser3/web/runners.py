@@ -21,22 +21,6 @@ class ConversionRunners:
     """Validate Web UI form payloads and execute conversion tasks through the core exporter.
     """
 
-    def __init__(self, root_dir: str | Path) -> None:
-        """Initialize ConversionRunners with validated configuration and state.
-
-        The method keeps local Web UI state and request handling explicit because there is no
-        external framework managing these concerns.
-
-        Args:
-            root_dir (str | Path): Compatibility root directory for Web settings.
-
-        Returns:
-            None. The method performs its documented side effect in place and raises on invalid input.
-        """
-        # Resolve and validate paths at the boundary so later code never guesses
-        # relative to a surprising working directory.
-        self.root_dir = Path(root_dir).expanduser().resolve()
-
     def run_export(self, payload: dict[str, Any], log: LogFn) -> dict[str, Any]:
         """Run the CLI export subcommand.
 
@@ -65,7 +49,6 @@ class ConversionRunners:
         user_magic = self._magic(payload, "userMagic", USR_MAGIC)
         rsz_magic = self._magic(payload, "rszMagic", RSZ_MAGIC)
 
-        # root_dir is retained only for compatibility; submitted form paths must be absolute picker selections.
         self._ensure_existing_path(input_dir, "input path")
         self._ensure_existing_file(schema_path, "schema path")
         self._ensure_existing_file(il2cpp_dump_path, "il2cpp_dump.json")
@@ -83,7 +66,7 @@ class ConversionRunners:
         log("Starting .user.3 export.")
         exporter = User3Exporter(
             user3_root=input_dir,
-            schema_dir=schema_path,
+            schema_path=schema_path,
             output_root=output_dir,
             tree_depth=tree_depth,
             exclude_regexes=exclude_regexes,

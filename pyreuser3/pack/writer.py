@@ -6,7 +6,10 @@ strings, arrays, structs, enum values, and raw byte preservation.
 
 from __future__ import annotations
 
+import math
+import struct
 import uuid
+from dataclasses import replace
 from typing import Any
 
 from .container import RepackContainer
@@ -20,10 +23,21 @@ from .models import (
     RawArrayValue,
     StructValue,
 )
-from ..core import align, enum_storage_size, enum_storage_type_from_size
+from .values import raw_payload
+from ..core import align, enum_storage_type_from_size
 from ..enum_codec import ENUM_LABEL_RE, normalize_integer_for_storage
+from ..field_codecs import (
+    FieldCodec,
+    array_payload_layout,
+    enum_type_candidates,
+    raw_width,
+    resolve_field_codec,
+    struct_alignment,
+    struct_class,
+)
 from ..native_structs import registered_native_struct_codec
 from ..schema import FieldDef
+
 
 class PackerWriterMixin:
     """Serialize planned instances, tables, headers, and field values into the binary .user.3
@@ -289,382 +303,267 @@ class PackerWriterMixin:
             return
         raise PackError(f"unsupported alignment base: {base_kind}")
 
-    def _write_instance(self, writer: BinaryWriter, spec: InstanceSpec) -> None:
-        """Write instance.
-
-        The method preserves RE Engine alignment, table offsets, and scalar encodings while
-        writing the binary layout.
-
-        Args:
-            writer (BinaryWriter): Binary writer receiving the encoded RSZ or .user.3 bytes.
-            spec (InstanceSpec): Planned instance specification used by the binary writer.
-
-        Returns:
-            None. The method performs its documented side effect in place and raises on invalid input.
-        """
+    def _write_instance(
+        self, writer: BinaryWriter, spec: InstanceSpec | StructValue
+    ) -> None:
+        """Use the same alignment and JSON keys for top-level and nested fields."""
         for field_def in spec.class_def.fields:
-            # Follow schema field layout exactly so alignment, padding, and unknown data
-            # remain binary-compatible.
-            writer.align(4 if field_def.is_array else max(field_def.align, 1))
-            key = field_def.name or "unnamed"
-            self._write_field(writer, field_def, spec.fields.get(key))
+            writer.align(alignment=4 if field_def.is_array else max(field_def.align, 1))
+            self._write_field(
+                writer=writer,
+                field_def=field_def,
+                value=spec.fields[field_def.json_key],
+            )
 
     def _write_field(
         self, writer: BinaryWriter, field_def: FieldDef, value: Any
     ) -> None:
-        """Write field.
-
-        The method preserves RE Engine alignment, table offsets, and scalar encodings while
-        writing the binary layout.
-
-        Args:
-            writer (BinaryWriter): Binary writer receiving the encoded RSZ or .user.3 bytes.
-            field_def (FieldDef): Schema field definition for the value being parsed or written.
-            value (Any): Value to parse, normalize, compare, or serialize.
-
-        Returns:
-            None. The method performs its documented side effect in place and raises on invalid input.
-        """
-        if field_def.is_array:
-            if isinstance(value, RawArrayValue):
-                writer.write_struct("<I", value.count)
-                expected_size = self._raw_array_payload_size(
-                    writer.tell(),
-                    field_def,
-                    value.count,
-                )
-                if expected_size is None:
-                    raise PackError(
-                        f"raw array {field_def.name!r} is not fixed-width"
-                    )
-                if len(value.payload) != expected_size:
-                    raise PackError(
-                        f"raw array {field_def.name!r} payload has "
-                        f"{len(value.payload)} bytes, expected {expected_size}"
-                    )
-                writer.write(value.payload)
-                return
-            items = value if isinstance(value, list) else []
-            writer.write_struct("<I", len(items))
-            non_array = FieldDef(
-                name=field_def.name,
-                field_type=field_def.field_type,
-                original_type=field_def.original_type,
-                size=field_def.size,
-                align=field_def.align,
-                is_array=False,
+        """Write a scalar or an array with an aligned, bounded payload."""
+        if not field_def.is_array:
+            self._write_scalar(
+                writer=writer,
+                field_def=field_def,
+                value=value,
             )
-            for item in items:
-                writer.align(max(field_def.align, 1))
-                # Follow schema field layout exactly so alignment, padding, and unknown
-                # data remain binary-compatible.
-                self._write_scalar(writer, non_array, item)
             return
-        self._write_scalar(writer, field_def, value)
-
-    def _raw_array_payload_size(
-        self,
-        payload_start: int,
-        field_def: FieldDef,
-        count: int,
-    ) -> int | None:
-        """Return the exact encoded payload size for a fixed-width raw array."""
-
-        if count == 0:
-            return 0
-        item_size = self._raw_array_item_size(field_def)
-        if item_size is None:
-            return None
-        item_alignment = max(field_def.align, 1)
-        first_item = align(payload_start, item_alignment)
-        stride = align(item_size, item_alignment)
-        end = first_item + (count - 1) * stride + item_size
-        return end - payload_start
-
-    def _raw_array_item_size(self, field_def: FieldDef) -> int | None:
-        """Return the writer's stable scalar width for a raw array element."""
-
-        field_type = field_def.field_type
-        if field_type in {"Bool", "S8", "U8"}:
-            return 1
-        if field_type in {"S16", "U16"}:
-            return 2
-        if field_type == "Enum":
-            return enum_storage_size(self._enum_storage_type_for_field(field_def))
-        if field_type in {"S32", "U32", "Sfix", "F32", "Object", "UserData"}:
-            return 4
-        if field_type in {"S64", "U64", "F64"}:
-            return 8
-        if field_type in {"Guid", "GameObjectRef", "Uri"}:
-            return 16
-        if field_type in {
-            "Float2",
-            "Float3",
-            "Float4",
-            "Vec2",
-            "Vec3",
-            "Vec4",
-            "Quaternion",
-            "Color",
-            "AABB",
-            "Capsule",
-            "OBB",
-            "Mat3",
-            "Mat4",
-            "Position",
-        }:
-            return max(field_def.size // 4, 1) * 4
-        if field_type in {"String", "Resource", "C8", "RuntimeType", "Struct"}:
-            return None
-        return field_def.size if field_def.size > 0 else None
+        if isinstance(value, RawArrayValue):
+            layout = array_payload_layout(
+                field=field_def,
+                codec=resolve_field_codec(
+                    field=field_def,
+                    enum_resolver=self._enum_storage_type_for_field,
+                ),
+                payload_start=writer.tell() + 4,
+                count=value.count,
+                typedb=getattr(self, "typedb", None),
+            )
+            if layout is None:
+                raise PackError(f"raw array {field_def.name!r} is not fixed-width")
+            padding, span = layout
+            if len(value.payload) != span:
+                raise PackError(
+                    f"raw array {field_def.name!r} payload has "
+                    f"{len(value.payload)} bytes, expected {span}"
+                )
+            writer.write_struct(
+                "<I",
+                value.count,
+            )
+            writer.write(raw=bytes(padding))
+            writer.write(raw=value.payload)
+            return
+        if not isinstance(value, list):
+            raise PackError(f"array {field_def.name!r} must be a list")
+        writer.write_struct(
+            "<I",
+            len(value),
+        )
+        non_array = replace(
+            field_def,
+            is_array=False,
+        )
+        for item in value:
+            writer.align(alignment=max(field_def.align, 1))
+            self._write_scalar(
+                writer=writer,
+                field_def=non_array,
+                value=item,
+            )
 
     def _write_scalar(
         self, writer: BinaryWriter, field_def: FieldDef, value: Any
     ) -> None:
-        """Write scalar.
-
-        The method preserves RE Engine alignment, table offsets, and scalar encodings while
-        writing the binary layout.
-
-        Args:
-            writer (BinaryWriter): Binary writer receiving the encoded RSZ or .user.3 bytes.
-            field_def (FieldDef): Schema field definition for the value being parsed or written.
-            value (Any): Value to parse, normalize, compare, or serialize.
-
-        Returns:
-            None. The method performs its documented side effect in place and raises on invalid input.
-        """
-        registered_codec = registered_native_struct_codec(field_def)
+        """Write the resolved layout, or require an exact opaque payload."""
         if isinstance(value, NativeStructValue):
-            if registered_codec is None or value.type_name != registered_codec.il2cpp_type:
+            native = registered_native_struct_codec(field=field_def)
+            if native is None or value.type_name != native.il2cpp_type:
                 raise PackError(
                     f"native structure payload type does not match field {field_def.name!r}"
                 )
-            if len(value.payload) != field_def.size:
+            if len(value.payload) != native.payload_size:
                 raise PackError(
                     f"native structure {field_def.name!r} payload has "
-                    f"{len(value.payload)} bytes, expected {field_def.size}"
+                    f"{len(value.payload)} bytes, expected {native.payload_size}"
                 )
-            writer.write(value.payload)
+            writer.write(raw=value.payload)
             return
 
         t = field_def.field_type
-        if t == "Bool":
-            writer.write_struct("<B", 1 if bool(value) else 0)
+        label = f"{t} {field_def.name!r}"
+        if t == "Struct":
+            if not isinstance(value, StructValue) and not (
+                isinstance(value, bytes) and len(value) == raw_width(field=field_def)
+            ):
+                raise PackError(
+                    f"{label} requires a prepared structure or exact raw bytes"
+                )
+            if field_def.size > 1:
+                nested = (
+                    value.class_def
+                    if isinstance(value, StructValue)
+                    else struct_class(
+                        field=field_def,
+                        typedb=self.typedb,
+                    )
+                )
+                writer.align(
+                    alignment=struct_alignment(
+                        field=field_def,
+                        nested=nested,
+                        typedb=self.typedb,
+                    )
+                )
+            if isinstance(value, StructValue):
+                start = writer.tell()
+                self._write_instance(
+                    writer=writer,
+                    spec=value,
+                )
+                if value.declared_size:
+                    if writer.tell() > start + value.declared_size:
+                        raise PackError(f"{label} exceeds {value.declared_size} bytes")
+                    writer.pad_to(target=start + value.declared_size)
+            else:
+                # Raw inline structures have already passed schema checks during planning.
+                writer.write(raw=value)
             return
-        if t == "S8":
-            writer.write_struct(
-                "<b",
-                self._coerce_signed_storage(value, field_def, "S8"),
+
+        codec = resolve_field_codec(
+            field=field_def,
+            enum_resolver=self._enum_storage_type_for_field,
+        )
+        if codec is None or (
+            codec.kind in {"bool", "float", "vector"} and isinstance(value, dict)
+        ):
+            payload = raw_payload(
+                field=field_def,
+                value=value,
             )
+            if (
+                codec
+                and codec.kind in {"float", "vector"}
+                and all(math.isfinite(part) for part in codec.layout.unpack(payload))
+            ):
+                raise PackError(f"{label} raw bytes require a non-finite component")
+            writer.write(raw=payload)
             return
-        if t == "U8":
-            writer.write_struct("<B", self._coerce_int(value, field_def) & 0xFF)
-            return
-        if t == "S16":
-            writer.write_struct(
-                "<h",
-                self._coerce_signed_storage(value, field_def, "S16"),
+        layout = codec.layout
+        if codec.integer_type:
+            number = self._coerce_integer_storage(
+                value=value,
+                field_def=field_def,
+                storage_type=codec.integer_type,
             )
-            return
-        if t == "U16":
-            writer.write_struct("<H", self._coerce_int(value, field_def) & 0xFFFF)
-            return
-        if t in {"S32", "Sfix"}:
-            writer.write_struct(
-                "<i",
-                self._coerce_signed_storage(value, field_def, "S32"),
-            )
-            return
-        if t == "Enum":
-            self._write_enum_value(writer, field_def, value)
-            return
-        if t == "U32":
-            writer.write_struct("<I", self._coerce_int(value, field_def) & 0xFFFFFFFF)
-            return
-        if t == "S64":
-            writer.write_struct(
-                "<q",
-                self._coerce_signed_storage(value, field_def, "S64"),
-            )
-            return
-        if t == "U64":
-            writer.write_struct(
-                "<Q", self._coerce_int(value, field_def) & 0xFFFFFFFFFFFFFFFF
-            )
-            return
-        if t == "F32":
-            writer.write_struct("<f", float(value or 0.0))
-            return
-        if t == "F64":
-            writer.write_struct("<d", float(value or 0.0))
-            return
-        if t in {"Object", "UserData"}:
-            # Preserve instance numbering and reference identity; RSZ object links
-            # depend on these indexes remaining stable.
-            ref_id = (
-                value.index
-                if isinstance(value, InstanceRef)
-                else self._coerce_int(value, field_def)
-            )
-            writer.write_struct("<i", ref_id)
-            return
-        if t in {"String", "Resource"}:
+            writer.write(raw=layout.pack(number))
+        elif codec.kind == "bool":
+            if type(value) not in (bool, int) or value not in (0, 1):
+                raise PackError(f"{label} expects a boolean, 0, 1, or exact raw bytes")
+            writer.write(raw=layout.pack(value))
+        elif codec.kind == "reference":
+            if not isinstance(value, InstanceRef):
+                raise PackError(f"{label} requires a prepared instance reference")
+            try:
+                writer.write(raw=layout.pack(value.index))
+            except (OverflowError, struct.error) as exc:
+                raise PackError(
+                    f"{label} reference must fit a signed 32-bit integer"
+                ) from exc
+        elif codec.encoding:
             writer.align(alignment=4)
             if value is None:
-                writer.write_struct("<I", 0)
+                writer.write(raw=layout.pack(0))
                 return
             if not isinstance(value, str):
-                raise PackError(f"{field_def.name!r} expects a string or null")
-            raw = (value + "\x00").encode(encoding="utf-16-le")
-            writer.write_struct("<I", len(raw) // 2)
-            writer.write(raw)
-            return
-        if t in {"C8", "RuntimeType"}:
-            # C8-style strings store UTF-8 byte length and keep a trailing null byte in the binary stream.
-            writer.align(4)
-            if value is None or value == "":
-                writer.write_struct("<I", 0)
-                return
-            raw = f"{value or ''}\x00".encode("utf-8")
-            writer.write_struct("<I", len(raw))
-            writer.write(raw)
-            return
-        if t in {"Guid", "GameObjectRef", "Uri"}:
-            writer.write(uuid.UUID(str(value)).bytes_le)
-            return
-        if t == "Struct":
-            self._write_struct(writer, value)
-            return
-        if t in {
-            "Float2",
-            "Float3",
-            "Float4",
-            "Vec2",
-            "Vec3",
-            "Vec4",
-            "Quaternion",
-            "Color",
-            "AABB",
-            "Capsule",
-            "OBB",
-            "Mat3",
-            "Mat4",
-            "Position",
-        }:
-            # Vector and matrix fields write float32 components and pad missing values with zero.
-            values = value if isinstance(value, list) else []
-            count = max(field_def.size // 4, 1)
-            for i in range(count):
-                writer.write_struct("<f", float(values[i]) if i < len(values) else 0.0)
-            return
-        if isinstance(value, dict) and isinstance(value.get("raw"), str):
-            # Follow schema field layout exactly so alignment, padding, and unknown data
-            # remain binary-compatible.
-            payload = bytes.fromhex(value["raw"])
-            if registered_codec is not None and len(payload) != field_def.size:
+                raise PackError(f"{label} expects a string or null")
+            try:
+                raw = (value + "\x00").encode(encoding=codec.encoding)
+            except UnicodeEncodeError as exc:
                 raise PackError(
-                    f"native structure {field_def.name!r} raw payload has "
-                    f"{len(payload)} bytes, expected {field_def.size}"
+                    f"{label} cannot be encoded as {codec.encoding}: {exc.reason}"
+                ) from exc
+            units = len(raw) // 2 if codec.encoding == "utf-16-le" else len(raw)
+            writer.write(raw=layout.pack(units))
+            writer.write(raw=raw)
+        elif codec.kind == "guid":
+            try:
+                guid = uuid.UUID(hex=str(value))
+            except ValueError as exc:
+                raise PackError(f"{label} expects a GUID") from exc
+            writer.write(raw=layout.pack(guid.bytes_le))
+        elif codec.kind == "color":
+            if (
+                not isinstance(value, list)
+                or len(value) != layout.size
+                or not all(
+                    type(channel) is int and 0 <= channel <= 255 for channel in value
                 )
-            writer.write(payload)
-            return
-        if registered_codec is not None:
-            raise PackError(
-                f"native structure {field_def.name!r} was not validated during planning"
+            ):
+                raise PackError(f"{label} requires four RGBA integers in 0..255")
+            writer.write(raw=layout.pack(*value))
+        elif codec.kind in {"float", "vector"}:
+            writer.write(
+                raw=self._encode_float_field(
+                    codec=codec,
+                    field_def=field_def,
+                    value=value,
+                )
             )
-        if t in {"Data", "KeyFrame"} and isinstance(value, dict):
-            raise PackError(
-                f"opaque field {field_def.name!r} requires a raw hex payload"
-            )
-        # Follow schema field layout exactly so alignment, padding, and unknown data
-        # remain binary-compatible.
-        writer.write(b"\x00" * max(field_def.size, 0))
+        else:
+            raise PackError(f"unsupported codec for {label}")
+
+    @staticmethod
+    def _encode_float_field(
+        codec: FieldCodec, field_def: FieldDef, value: Any
+    ) -> bytes:
+        """Encode the full, finite component list declared by the binary layout."""
+        layout = codec.layout
+        count = layout.size // (8 if layout.format.endswith("d") else 4)
+        label = f"{field_def.field_type} {field_def.name!r}"
+        values = [value] if codec.kind == "float" else value
+        if not isinstance(values, list) or len(values) != count:
+            raise PackError(f"{label} requires {count} components")
+        if any(type(component) not in (int, float) for component in values):
+            raise PackError(f"{label} requires numeric components")
+        if any(
+            type(component) is float and not math.isfinite(component)
+            for component in values
+        ):
+            raise PackError(f"{label} requires raw bytes for non-finite components")
+        try:
+            return layout.pack(*values)
+        except (OverflowError, struct.error) as exc:
+            raise PackError(f"{label} exceeds the storage range") from exc
 
     def _enum_type_candidates_for_field(self, field_def: FieldDef) -> list[str]:
         """Yield enum metadata candidates for one schema field."""
-        original = field_def.original_type
-        candidates = [original] if isinstance(original, str) and original else []
-        if isinstance(original, str) and original.endswith("_Serializable"):
-            candidates.append(f"{original[:-13]}_Fixed")
-        if isinstance(original, str) and "Serializable" in original:
-            candidates.append(original.replace("Serializable", "Fixed"))
-        if isinstance(original, str) and original.endswith("_Fixed"):
-            candidates.append(original)
-        return list(dict.fromkeys(candidates))
+        return enum_type_candidates(
+            type_name=field_def.original_type,
+            serializable_to_fixed=getattr(self, "serializable_to_fixed", {}),
+        )
 
-    def _enum_storage_type_for_field(self, field_def: FieldDef) -> str:
+    def _enum_storage_type_for_field(self, field_def: FieldDef) -> str | None:
         """Resolve enum storage type from il2cpp metadata or schema size."""
-        for candidate in self._enum_type_candidates_for_field(field_def):
-            storage_type = self.enum_underlying_types.get(candidate)
+        for candidate in self._enum_type_candidates_for_field(field_def=field_def):
+            storage_type = getattr(self, "enum_underlying_types", {}).get(candidate)
             if storage_type is not None:
                 return storage_type
-        return enum_storage_type_from_size(field_def.size)
+        return enum_storage_type_from_size(size=field_def.size)
 
-    def _write_enum_value(
-        self, writer: BinaryWriter, field_def: FieldDef, value: Any
-    ) -> None:
-        """Write an enum using its il2cpp underlying type or schema width."""
-        int_value = self._coerce_int(value, field_def)
-        storage_type = self._enum_storage_type_for_field(field_def)
-        if storage_type == "S8":
-            writer.write_struct("<b", int_value)
-            return
-        if storage_type == "U8":
-            writer.write_struct("<B", int_value & 0xFF)
-            return
-        if storage_type == "S16":
-            writer.write_struct("<h", int_value)
-            return
-        if storage_type == "U16":
-            writer.write_struct("<H", int_value & 0xFFFF)
-            return
-        if storage_type == "U32":
-            writer.write_struct("<I", int_value & 0xFFFFFFFF)
-            return
-        if storage_type == "S64":
-            writer.write_struct("<q", int_value)
-            return
-        if storage_type == "U64":
-            writer.write_struct("<Q", int_value & 0xFFFFFFFFFFFFFFFF)
-            return
-        writer.write_struct("<i", self._to_s32(int_value))
-
-    def _write_struct(self, writer: BinaryWriter, value: Any) -> None:
-        """Write struct.
-
-        The method preserves RE Engine alignment, table offsets, and scalar encodings while
-        writing the binary layout.
-
-        Args:
-            writer (BinaryWriter): Binary writer receiving the encoded RSZ or .user.3 bytes.
-            value (Any): Value to parse, normalize, compare, or serialize.
-
-        Returns:
-            None. The method performs its documented side effect in place and raises on invalid input.
-        """
-        if not isinstance(value, StructValue):
-            raw = value.get("raw") if isinstance(value, dict) else None
-            if isinstance(raw, str):
-                writer.write(bytes.fromhex(raw))
-            return
-        start = writer.tell()
-        for field_def in value.class_def.fields:
-            writer.align(4 if field_def.is_array else max(field_def.align, 1))
-            key = field_def.name or "unnamed"
-            self._write_field(writer, field_def, value.fields.get(key))
-        consumed = writer.tell() - start
-        if value.declared_size > consumed:
-            # Follow schema field layout exactly so alignment, padding, and unknown data
-            # remain binary-compatible.
-            writer.write(b"\x00" * (value.declared_size - consumed))
-
-    def _coerce_signed_storage(
+    def _coerce_integer_storage(
         self, value: Any, field_def: FieldDef, storage_type: str
     ) -> int:
-        """Accept a signed runtime value or its canonical unsigned bit pattern."""
-        number = self._coerce_int(value, field_def)
+        """Accept canonical unsigned bits and, for signed storage, runtime values."""
+        number = self._coerce_int(
+            value=value,
+            field_def=field_def,
+        )
         bits = int(storage_type[1:])
+        if storage_type.startswith("U"):
+            if not 0 <= number < 1 << bits:
+                raise PackError(
+                    f"value {number} is outside the {storage_type} range for field {field_def.name}"
+                )
+            return number
         signed_minimum = -(1 << (bits - 1))
         unsigned_maximum = (1 << bits) - 1
         if number < signed_minimum or number > unsigned_maximum:
@@ -672,7 +571,10 @@ class PackerWriterMixin:
                 f"value {number} is outside the signed or canonical unsigned "
                 f"{storage_type} range for field {field_def.name}"
             )
-        return normalize_integer_for_storage(number, storage_type)
+        return normalize_integer_for_storage(
+            value=number,
+            storage_type=storage_type,
+        )
 
     def _coerce_int(self, value: Any, field_def: FieldDef) -> int:
         """Coerce int.
@@ -694,7 +596,7 @@ class PackerWriterMixin:
             return int(value)
         if isinstance(value, int):
             return value
-        if isinstance(value, float):
+        if isinstance(value, float) and value.is_integer():
             return int(value)
         if isinstance(value, str):
             text = value.strip()

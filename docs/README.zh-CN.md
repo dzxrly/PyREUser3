@@ -83,8 +83,8 @@ pyreuser3 pack \
 
 - `export` 时 `-p/--il2cpp-dump-path` 是必填项，用于生成可读枚举标签；
 - `pack` 时 `-p/--il2cpp-dump-path` 是可选项；如果 JSON 中包含枚举名称或可读原生结构，
-  需要传入。以 `{"raw": "..."}` 保存的原始结构字节可直接封回。
-- `-s/--schema-path` 必须指向具体 schema JSON 文件，不应传目录；
+  需要传入。以 `{"raw": "...", "type": "..."}` 保存的原始字节字段可直接回包。
+- `-s/--schema-path` 是唯一的模板参数，必须指向具体 schema JSON 文件，不应传目录。
 - `-i`、`-j` 都可以传单个文件或目录，目录会递归处理。
 
 无需加载游戏元数据即可探测单个文件或整个目录：
@@ -127,7 +127,8 @@ Web 界面的“树深度”可填写 `auto` 或非负整数；显式整数会�
 http://127.0.0.1:8765/
 ```
 
-Web UI 只提供 `.user.3` 导出，不提供 JSON 封包。
+Web UI 只提供 `.user.3` 导出，不提供 JSON 封包。`pyreuser3-web` 已删除仅用于兼容的
+`--root-dir` 参数。
 
 ## Python API
 
@@ -158,10 +159,12 @@ converter.pack_file(
 )
 ```
 
-`REUser3Converter` 会延迟加载 schema 和 il2cpp metadata，并在该 converter 的生命周期内复用。
-连续执行 readable、repack、pack 或 patch 时，不再反复扫描大型 metadata 文件。源文件的绝对
-路径、大小或纳秒修改时间变化后缓存会自动失效；如果调用方以特殊方式原地替换文件，也可以强制
-清理：
+`REUser3Converter`、`User3Exporter` 和 `User3Packer` 均仅接受 `schema_path` 作为
+模板参数，`REUser3Converter` 的 `user_magic` 和 `rsz_magic` 仅接受关键字参数。
+`REUser3Converter` 会延迟加载 schema 和 il2cpp metadata，并在该 converter
+的生命周期内复用。连续执行 readable、repack、pack 或 patch 时，会直接复用缓存，不反复
+扫描大型 metadata 文件。源文件的绝对路径、大小或纳秒修改时间变化后缓存会自动失效，
+如果调用方以特殊方式原地替换文件，也可以强制清理：
 
 ```python
 converter.clear_metadata_cache()
@@ -200,141 +203,55 @@ repack_data = converter.user3_to_json(
 
 ### 从 0.8.1 升级到 0.10.x 的破坏性变更
 
-请使用 RSZ_Generator 为目标游戏版本生成的更新模板，采用 `Keys`、`LoopCount`、
-`RequestSetIndex` 等规范字段名。请从原始游戏数据重新导出 `Enums_Internal.json` 和
-受影响的 JSON 文件，导出和回封时使用同一份模板。
+> `repack` 可回包，`readable` 只读。`raw` 保存原始十六进制字节。`RGBA` 指红绿蓝透明度。`NaN` 指非数。
 
-#### 回包格式与空字符串
+请用同版模板从原始 `.user.3` 文件重新导出 JSON，再套用编辑。用同版 `il2cpp_dump.json` 刷新 `Enums_Internal.json`。
 
-> `_format` 标识回包 JSON 的格式，`_version` 是对应的版本号。`String` 和 `Resource`
-> 的二进制长度按 16 位 Unicode 转换格式（UTF-16）的码元计数，末尾的终止符也计入长度。
-
-回封器要求 `"_format": "re_user3_pack_v4"` 和 `"_version": 4`，并要求保留导出文件中的
-`_layout.usr` 和 `_layout.rsz_header` 两个布局标识。旧版 JSON 将两种空字符串都保存为
-`""`。请从原始 `.user.3` 重新导出以恢复这一区别，再应用已有编辑。
-
-| 二进制存储形式 | 可读 JSON（`readable`） | 回包 JSON（`repack`） |
-| --- | --- | --- |
-| 长度为 0 | `""` | `null` |
-| 仅含一个终止符 | `""` | `""` |
-| 文本及末尾终止符 | `"abc"` | `"abc"` |
-
-每个标量和数组元素都遵循上表。Python 函数 `read_len_utf16()` 在长度为 0 时返回
-`None`，对应回包 JSON 中的 `null`。
-将任一种空值直接替换为字符串即可写入文本。新增的 `Resource` 路径还需登记到 `_usr.resources`。
-
-#### 枚举值与固定 ID
-
-`Enums_Internal.json`、`readable` 和 `repack` 现在都按枚举底层类型声明的位宽和符号解释数值。
-例如，同一位模式 `0xB6EA5200` 在有符号 32 位枚举中为 `-1226157568`，在无符号 32 位
-枚举中为 `3068809728`。`_Fixed` 也遵循此规则。缺少可识别的声明时保留原始整数。
-
-请更新按数值关联数据的脚本。回封时保留原始位模式。
-
-#### 关键帧与循环次数
-
-> `via.KeyFrame` 是 RE Engine 的关键帧结构，`LoopCount` 是曲线的循环计数字段。
-> `Value` 是曲线值（32 位单精度浮点数）。`CurveType` 是插值类型，使用有符号 16 位
-> 整数表示，未知枚举值也按原数值保留。`Time` 是时间，`InNormalY`、`InNormalX`
-> 是入切线分量，`OutNormalY`、`OutNormalX` 是出切线分量。这五个值均为 16 位
-> 半精度浮点数。二进制采用小端字节序，每对切线分量先存 Y，再存 X。
-> `Count` 是循环次数，`High16` 保存原字段的高 16 位，两者都是 0 到 65535 的整数。
-
-`readable` 和 `repack` 中的单个关键帧和数组元素都按下例导出。
-模板须声明 `type=KeyFrame`、`original_type=via.KeyFrame`、`size=16`、`align=16`，
-并通过同版 `il2cpp_dump.json` 的布局校验。布局不匹配或帧内含非有限浮点数时，
-整帧以 `raw` 保留原始字节。
-
-```json
-{
-  "Value": 1.5,
-  "CurveType": 2,
-  "Time": 0.25,
-  "InNormalY": 0.0,
-  "InNormalX": -1.0,
-  "OutNormalY": 0.0,
-  "OutNormalX": 1.0
-}
-```
-
-`readable` 只供查看，默认将浮点数舍入到小数点后四位。在 `user3_to_json()` 中传入
-`round_floats=False` 可查看完整精度。`repack` 保留原始精度。要修改曲线，请编辑
-`repack` 中的字段，并将完整文档传给 `pack()`。
-
-`via.AnimationCurve`、`via.AnimationCurve3D` 及其直接子类在模板中具有匹配的曲线布局时，
-`LoopCount` 仍占四字节，例如 `{"Count": 3, "High16": 0}`。回封时两项都要保留。
-修改循环次数只需改动 `Count`，让 `High16` 保持原值。
-
-原生循环计数处理要求字段名精确匹配 `LoopCount`。JSON 键名沿用所选模板中的字段名，
-包括 `v2` 等尚未识别的占位名。
-
-#### Bitset 输出
-
-PyREUser3 不再为 `ace.Bitset` 或 ``ace.Bitset`1<T>`` 推断名称。即使 `T` 是已知枚举，
-位下标的业务含义也交给下游解释。回封器不再接受旧版 Bitset 标签。
-
-枚举上下文已移除 `bitset_rules`。此前从 `pyreuser3.enum_codec` 导入
-`generic_arguments`、`bitset_enum_type`、`decode_bitset` 或 `encode_bitset` 的脚本，
-需要自行处理位下标与业务名称的对应关系。
-
-> `_BitIndices` 从零开始，按升序列出所有置位的绝对下标。第一个 32 位字的最低位
-> 是第 0 位，第二个字从第 32 位开始。`_MaxElement` 记录声明容量，超出容量的置位也会保留。
-> `_WordCount` 记录实际字数，空数组 `[]` 和单个零字 `[0]` 分别对应 0 和 1。
-
-以单字 `0x6A`（十进制 106）为例，只读的 `readable` 在原字段下保留实际类名。
-
-```json
-{
-  "_StageBit": {
-    "ace.Bitset`1<app.FieldDef.STAGE>": {
-      "_BitIndices": [1, 3, 5, 6],
-      "_MaxElement": 7,
-      "_WordCount": 1
-    }
-  }
-}
-```
-
-> `repack` 实例中的 `_class` 记录实际类型，`fields` 保存原始字段。
-> `_Value` 是原始 32 位无符号整数数组，保留所有零字，包括末尾的填充字。
-
-下面摘录同一 Bitset 在 `repack` 实例表中的内容。回封时需传入完整的 `repack` 文档。
-
-```json
-{
-  "_class": "ace.Bitset`1<app.FieldDef.STAGE>",
-  "fields": {
-    "_Value": [106],
-    "_MaxElement": 7
-  }
-}
-```
+| 项目 | 变更 |
+| --- | --- |
+| 格式 | `repack` 要求 `"_format": "re_user3_pack_v5"` 和 `"_version": 5`，保留 `_layout.usr` 与 `_layout.rsz_header`。不要仅修改旧文档的版本标记。 |
+| 参数 | Python 仅用 `schema_path`（`REUser3Converter` 的 `user_magic`、`rsz_magic` 仅限关键字）。命令行仅用 `-s`/`--schema-path`。`pyreuser3-web` 移除 `--root-dir`。 |
+| 字符串 | `String`、`Resource`、`RuntimeType` 零长度导出为 `""`（`readable`）或 `null`（`repack`），单终止符均为 `""`。`C8` 保留 `raw`。新 `Resource` 须登记到 `_usr.resources`。 |
+| 数值 | `Color` 用四个 `RGBA` 整数，`Position` 用三个双精度值，`Vec2`/`Vec3` 保留四个浮点。非有限值保留 `raw`，回包拒绝数值型 `NaN` 和无穷大。 |
+| 重名键 | `repack` 保留 `#1`、`#2` 等编号。`readable` 在转储校验通过时恢复多层路径，否则保留 `#`。真实 `index` 保留。 |
+| 枚举 | 统一按声明位宽与符号解释，未声明时保留原整数。 |
+| 曲线 | 已验证 `via.KeyFrame` 导出对象（否则保留 `raw`）。已验证 `LoopCount` 用 `Count`/`High16`（无验证元数据时保留 `raw`）。 |
+| `Bitset` | 输出原始置位下标（`readable`）或字数组（`repack`），回包拒绝标签。 |
 
 ### 回封文档布局
 
-回包文档 `re_user3_pack_v4` 分别记录自动探测到的
+回包文档 `re_user3_pack_v5`（`"_version": 5`）分别记录自动探测到的
 USR 外层布局、RSZ 头族和文件中的真实 RSZ 版本，并保留 resource 与 userdata 依赖表。布局
-候选及其读取/回封能力状态集中声明在 `pyreuser3/usr_layouts.py`，RSZ 字段定义仍来自传入的
-REFramework 兼容模板。已验证的现代头族接受通过完整结构校验的 RSZ v4+ 文件，并原样保留
-版本号，不再固定为 MHWS 的版本 16。这个头族中的 offset 数值仍以 RSZ 段为基准，但 userdata
-与 data 的目标位置按整个文件的绝对 16 字节边界对齐。readable 导出会接受仅对齐偏差，probe
-API 则把它们报告为结构化警告；repack 导出会把同一诊断写入 `_warnings`，并通过
-`_unsupported` 阻止未经验证的布局被封回。实验性的物理 H28 与 legacy RSZ v3 候选暂时只读，
-获得真实样本并完成逐字节回封验证后才能启用 repack。
+候选及其读取/回封能力状态集中声明在 `pyreuser3/usr_layouts.py`，RSZ 字段定义来自传入的
+REFramework 兼容模板。`repack` 格式版本 `5` 与下方游戏文件物理版本彼此独立。已验证的
+现代头族接受通过完整结构校验的 RSZ v4+ 文件，并原样保留版本号，不再固定为 MHWS 的版本
+16。这个头族中的 offset 数值仍以 RSZ 段为基准，但 userdata 与 data 的目标位置按整个文件
+的绝对 16 字节边界对齐。readable 导出会接受仅对齐偏差，probe API 则把它们报告为结构化
+警告，repack 导出会把同一诊断写入 `_warnings`，并通过 `_unsupported` 阻止未经验证的布局
+被封回。实验性的物理 H28 与 legacy RSZ v3 候选暂时只读，获得真实样本并完成逐字节回封
+验证后才能启用 repack。
 
-定长 RE Engine 值类型由与游戏无关的声明式 codec 注册表处理。当前支持
-`via.Int2`、`via.Uint2`、`via.Range`、`via.RangeI`、`via.Sphere` 和 `via.KeyFrame`
-（同时覆盖标量与数组），以及匹配布局的 `via.AnimationCurve`、`via.AnimationCurve3D`
-原生 `LoopCount`。
-只有当前 il2cpp dump 精确验证其值类型父类、boxed size、成员类型和成员偏移，并且 schema
-中的原始类型与 payload size 也一致时，codec 才会启用。匹配的数据会导出为命名 JSON 对象，
-例如 `{"x": 10, "y": 20}` 或 `{"pos": [1.0, 2.0, 3.0], "r": 4.0}`。
-布局信息缺失或不匹配时，标量和数组元素会以 `raw` 保留原始字节，供无损回封。
+定长 RE Engine 值类型由与游戏无关的声明式编解码注册表处理，不按游戏名单启用。当前
+支持 `via.Int2`、`via.Uint2`、`via.Int3`、`via.Uint3`、`via.Int4`、`via.Uint4`、
+`via.Range`、`via.RangeI`、`via.Sphere` 和 `via.KeyFrame`（同时覆盖标量与数组），
+以及匹配布局的 `via.AnimationCurve` 和 `via.AnimationCurve3D` 原生 `LoopCount`。
+整数向量的 JSON 键对二维使用 `x` 和 `y`，三维增加 `z`，四维再增加 `w`，例如
+`{"x": 10, "y": 20}`。匹配的值导出为命名 JSON 对象，例如 `via.Sphere` 为
+`{"pos": [1.0, 2.0, 3.0], "r": 4.0}`。只有当前 `il2cpp_dump.json` 精确验证其值类型
+父类、布局标记（若存在）、运行时装箱大小、成员名称、成员类型和成员偏移，并且模板
+独立一致地声明字段类型、原始类型、文件字节长度和所需对齐（三维与四维整数向量为
+`4`，`via.KeyFrame` 为 `16`）时，编解码才会启用。文件字节长度与运行时装箱大小分开
+判定，例如 `via.Int3`（以及 `via.Uint3`）要求文件内为 12 字节，而转储中的运行时
+装箱大小可为 28 字节或按 8 字节对齐的 32 字节。未知类型、布局不匹配或缺少验证元数据
+的字段按声明长度等长保留 `raw` 十六进制字节（`{"raw": "...", "type": "..."}`），
+回包时校验字节长度，无需验证元数据即可回包。`Struct` 字段的 `size=1` 属于模板占位，
+缺失、空定义或达到嵌套上限（4 层）的元素无法确认字节宽度并会报错，空数组照常支持。
 
-部分现代文件会用有符号 `-1` 明确表示空 `Object` 引用；repack 会原样保留这个哨兵，同时继续
-拒绝其他不存在的实例 ID。超过一百万项的定长数组会紧凑保存为 `_raw_array_count` 和
-`_raw_array_hex`。这种表示不提供逐项可读性，但能够无损回封、避免展开数百万个 Python 整数，
-并会在封包前校验 count 与 payload 长度是否匹配。
+部分现代文件会用有符号 `-1` 明确表示空 `Object` 引用。`readable` 会将空引用 `0` 和
+`-1` 输出为 JSON `null`，`repack` 保留原始引用编号并继续拒绝其他非法引用。超过一百万
+项的定长数组会紧凑保存为 `_raw_array_count` 和 `_raw_array_hex`。`_raw_array_hex`
+只包含首项到末项的实际跨度（含项间填充），元素计数后的初始对齐填充由读写过程重新计算，
+并在回包前校验长度。
 
 批量处理目录：
 

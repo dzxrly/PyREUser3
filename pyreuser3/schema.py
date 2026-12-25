@@ -7,7 +7,9 @@ struct is referenced by name but not directly indexed.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from copy import copy
+from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 
 BTABLE_ORDER_LIST_CLASS_HASH = 0xD081F6C1
@@ -98,6 +100,16 @@ class FieldDef:
     size: int
     align: int
     is_array: bool
+    _json_key: str | None = field(
+        default=None,
+        init=False,
+        repr=False,
+    )
+
+    @property
+    def json_key(self) -> str:
+        """Return this field's key in its owning class without altering its schema name."""
+        return self._json_key or self.name or "unnamed"
 
 
 @dataclass
@@ -115,6 +127,44 @@ class ClassDef:
     crc: int
     fields: list[FieldDef]
     parent: str | None = None
+    numbered_fields: tuple[str, ...] = field(
+        default=(),
+        init=False,
+        repr=False,
+    )
+
+    def __post_init__(self) -> None:
+        """Give colliding JSON keys distinct names without changing shared fields."""
+        if not self.fields:
+            return
+        reserved = set()
+        counters = {}
+        for item in self.fields:
+            name = item.name or "unnamed"
+            if name in reserved:
+                counters[name] = 0
+            reserved.add(name)
+        if not counters:
+            return
+
+        numbered = []
+        self.fields = self.fields.copy()
+        for index, item in enumerate(self.fields):
+            name = item.name or "unnamed"
+            if name in counters:
+                counters[name] += 1
+                while f"{name}#{counters[name]}" in reserved:
+                    counters[name] += 1
+                name = f"{name}#{counters[name]}"
+                numbered.append(name)
+                self.fields[index] = copy(item)
+                self.fields[index]._json_key = name
+        self.numbered_fields = tuple(numbered)
+
+    @cached_property
+    def fields_by_key(self) -> dict[str, FieldDef]:
+        """Index a parsed field mapping in the order defined by its class."""
+        return {item.json_key: item for item in self.fields}
 
 
 class TypeDB:
@@ -194,7 +244,7 @@ class TypeDB:
         if base_class is None or base_class.name != BTABLE_ORDER_LIST_NAME:
             return
 
-        fields_by_name = {field.name: field for field in base_class.fields}
+        fields_by_name = base_class.fields_by_key
         legacy_fields = [
             fields_by_name[name]
             for name in BTABLE_ORDER_LIST_LEGACY_FIELDS
@@ -229,6 +279,11 @@ class TypeDB:
                 return class_def
         return self.classes.get(class_hash)
 
+    def class_by_name(self, name: str) -> ClassDef | None:
+        """Look up a named schema class without searching CRC variants."""
+        class_hash = self.name_to_hash.get(name)
+        return self.classes.get(class_hash) if class_hash is not None else None
+
     def get_class_for_fields(
         self,
         class_name: str,
@@ -248,23 +303,16 @@ class TypeDB:
             for (variant_hash, _variant_crc), class_def in self.class_variants.items():
                 if variant_hash != class_hash or class_def.name != class_name:
                     continue
-                variant_fields = {field.name or "unnamed" for field in class_def.fields}
-                if variant_fields == field_names:
+                if class_def.fields_by_key.keys() == field_names:
                     exact_matches.append(class_def)
             if len(exact_matches) == 1:
                 class_def = exact_matches[0]
                 if crc is not None and (class_def.crc & 0xFFFFFFFF) != (
                     crc & 0xFFFFFFFF
                 ):
-                    return (
-                        class_hash,
-                        ClassDef(
-                            name=class_def.name,
-                            crc=crc & 0xFFFFFFFF,
-                            fields=class_def.fields,
-                            parent=class_def.parent,
-                        ),
-                    )
+                    # Keep the original collision metadata on this CRC alias.
+                    class_def = copy(class_def)
+                    class_def.crc = crc & 0xFFFFFFFF
                 return class_hash, class_def
         class_def = self.get_class(class_hash)
         if class_def is None:

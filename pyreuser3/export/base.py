@@ -41,7 +41,7 @@ class User3Exporter(
     def __init__(
         self,
         user3_root: str | Path,
-        schema_dir: str | Path,
+        schema_path: str | Path,
         output_root: str | Path,
         tree_depth: int | str = "auto",
         exclude_regexes: list[str] | None = None,
@@ -56,8 +56,7 @@ class User3Exporter(
 
         Args:
             user3_root (str | Path): Source .user.3 file or directory root.
-            schema_dir (str | Path): Compatibility schema argument that must resolve to a schema
-            JSON file.
+            schema_path (str | Path): Explicit RE_RSZ schema JSON file path.
             output_root (str | Path): Directory where generated output is written.
             tree_depth (int | str): Requested reference-tree expansion depth or auto mode.
             exclude_regexes (list[str] | None): Regular expressions used to skip matching
@@ -81,7 +80,7 @@ class User3Exporter(
         # Resolve and validate paths at the boundary so later code never guesses
         # relative to a surprising working directory.
         self.user3_root = Path(user3_root)
-        self.schema_dir = Path(schema_dir)
+        self.schema_path = resolve_schema_path(schema_path_or_dir=schema_path)
         self.output_root = Path(output_root)
         self.il2cpp_dump_path = Path(il2cpp_dump_path)
         if not self.il2cpp_dump_path.is_file():
@@ -97,7 +96,6 @@ class User3Exporter(
         self.json_format = normalized_format
         self.exclude_regexes = exclude_regexes or []
         self._exclude_patterns = [re.compile(p) for p in self.exclude_regexes]
-        self.schema_path = self._resolve_schema_path(self.schema_dir)
         self.typedb = preloaded_typedb or TypeDB.load(self.schema_path)
         self._preloaded_il2cpp_metadata = preloaded_il2cpp_metadata
         self._metadata_prepared = False
@@ -189,24 +187,18 @@ class User3Exporter(
             output_path = self._output_path_for(user3_file)
             output_path.parent.mkdir(parents=True, exist_ok=True)
             with output_path.open("w", encoding="utf-8") as f:
-                json.dump(tree, f, ensure_ascii=False, indent=2)
+                json.dump(
+                    obj=tree,
+                    fp=f,
+                    ensure_ascii=False,
+                    indent=2,
+                    allow_nan=False,
+                )
             return True, output_path, None
         except Exception as exc:
             # Convert per-file exceptions into result tuples so batch processing can
             # continue and report each failed source.
             return False, None, f"{exc.__class__.__name__}: {exc}"
-
-    def _resolve_schema_path(self, schema_dir: Path) -> Path:
-        """Resolve schema path.
-
-        Args:
-            schema_dir (Path): Compatibility schema argument that must resolve to a schema JSON
-            file.
-
-        Returns:
-            Path: Concrete filesystem path returned after the read, write, or resolution step finishes.
-        """
-        return resolve_schema_path(schema_dir)
 
     def _normalize_tree_depth(self, tree_depth: int | str) -> int | str:
         """Normalize tree depth.

@@ -19,7 +19,6 @@ from .models import (
 from .plan import PackerPlanMixin
 from .writer import PackerWriterMixin
 from ..core import (
-    PACK_JSON_FORMAT,
     RSZ_MAGIC,
     USR_MAGIC,
     is_user3_source_path,
@@ -39,7 +38,7 @@ class User3Packer(PackerPlanMixin, PackerWriterMixin):
 
     def __init__(
         self,
-        schema_dir: str | Path,
+        schema_path: str | Path,
         il2cpp_dump_path: str | Path | None = None,
         output_root: str | Path | None = None,
         user_magic: int = USR_MAGIC,
@@ -53,8 +52,7 @@ class User3Packer(PackerPlanMixin, PackerWriterMixin):
         early with actionable errors.
 
         Args:
-            schema_dir (str | Path): Compatibility schema argument that must resolve to a schema
-            JSON file.
+            schema_path (str | Path): Explicit RE_RSZ schema JSON file path.
             il2cpp_dump_path (str | Path | None): Path to il2cpp_dump.json for enum metadata.
             output_root (str | Path | None): Directory where generated output is written.
             user_magic (int): Expected magic value for the outer .user.3 container header.
@@ -70,7 +68,7 @@ class User3Packer(PackerPlanMixin, PackerWriterMixin):
         Raises:
             FileNotFoundError: A required file or directory was missing.
         """
-        self.schema_path = self._resolve_schema_path(Path(schema_dir))
+        self.schema_path = resolve_schema_path(schema_path_or_dir=schema_path)
         self.typedb = preloaded_typedb or TypeDB.load(self.schema_path)
         self.il2cpp_dump_path = Path(il2cpp_dump_path) if il2cpp_dump_path else None
         if self.il2cpp_dump_path is not None and not self.il2cpp_dump_path.is_file():
@@ -84,6 +82,8 @@ class User3Packer(PackerPlanMixin, PackerWriterMixin):
         # Register enum values through the shared lookup tables so readable labels and
         # numeric packing stay reversible.
         self.enum_underlying_types: dict[str, str] = {}
+        self.serializable_to_fixed: dict[str, str] = {}
+        self.class_field_fixed_types: dict[str, dict[str, str]] = {}
         self.native_struct_layouts: dict[str, dict] = {}
         self.class_default_enums: dict[str, str] = {}
         self.enum_lookup = self._load_enum_lookup()
@@ -207,17 +207,22 @@ class User3Packer(PackerPlanMixin, PackerWriterMixin):
 
     @staticmethod
     def _is_repack_json_file(path: Path) -> bool:
-        """Return whether a directory candidate declares a supported repack format."""
+        """Recognize repack documents and leave version checks to the packer."""
 
         try:
             with path.open("r", encoding="utf-8") as stream:
                 data = json.load(stream)
         except (OSError, UnicodeError, json.JSONDecodeError):
             return False
+        marker = data.get("_format") if isinstance(data, dict) else None
+        if not isinstance(marker, str):
+            return False
         return (
-            isinstance(data, dict)
-            and data.get("_format") == PACK_JSON_FORMAT
-            and isinstance(data.get("_instances"), dict)
+            re.fullmatch(
+                pattern=r"re_user3_pack_v[0-9]+",
+                string=marker,
+            )
+            is not None
         )
 
     def pack(self, data: Any) -> bytes:
@@ -273,21 +278,6 @@ class User3Packer(PackerPlanMixin, PackerWriterMixin):
             output_name = f"{name}.user.3"
         return output_root / relative_parent / output_name
 
-    def _resolve_schema_path(self, schema_dir: Path) -> Path:
-        """Resolve schema path.
-
-        The method validates JSON shape before mutating instance plans so invalid edits fail
-        early with actionable errors.
-
-        Args:
-            schema_dir (Path): Compatibility schema argument that must resolve to a schema JSON
-            file.
-
-        Returns:
-            Path: Concrete filesystem path returned after the read, write, or resolution step finishes.
-        """
-        return resolve_schema_path(schema_dir)
-
     def _load_enum_lookup(self) -> dict[str, dict[int, tuple[str, int]]]:
         """Load enum lookup.
 
@@ -311,6 +301,22 @@ class User3Packer(PackerPlanMixin, PackerWriterMixin):
             self.native_struct_layouts = normalize_native_struct_layouts(
                 enum_context.get("native_struct_layouts")
             )
+            aliases = enum_context.get("serializable_to_fixed")
+            if isinstance(aliases, dict):
+                self.serializable_to_fixed = {
+                    name: fixed
+                    for name, fixed in aliases.items()
+                    if isinstance(name, str) and isinstance(fixed, str)
+                }
+            field_types = enum_context.get("class_field_fixed_types")
+            if isinstance(field_types, dict):
+                for owner, hints in field_types.items():
+                    if isinstance(owner, str) and isinstance(hints, dict):
+                        self.class_field_fixed_types[owner] = {
+                            key: name
+                            for key, name in hints.items()
+                            if isinstance(key, str) and isinstance(name, str)
+                        }
         if isinstance(raw, dict):
             enum_underlying_types = enum_context.get("enum_underlying_types")
             if isinstance(enum_underlying_types, dict):
