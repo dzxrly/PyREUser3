@@ -16,6 +16,7 @@ from pyreuser3.core import (
     USR_MAGIC,
 )
 from pyreuser3.export.fields import ExporterFieldParserMixin
+from pyreuser3.export.metadata import ExporterMetadataMixin
 from pyreuser3.export.postprocess import ExporterPostprocessMixin
 from pyreuser3.export.tree import ExporterTreeMixin
 from pyreuser3.export.user3 import ExporterUser3ParserMixin
@@ -45,6 +46,7 @@ TEST_CLASS_NAME = "app.TestResourceOwner"
 
 
 class ContainerExporter(
+    ExporterMetadataMixin,
     ExporterUser3ParserMixin,
     ExporterFieldParserMixin,
     ExporterPostprocessMixin,
@@ -1091,6 +1093,79 @@ class UsrContainerTests(unittest.TestCase):
         raw_array["_raw_array_count"] = 5
         with self.assertRaisesRegex(PackError, "16 bytes, expected 20"):
             packer.pack(repack)
+
+    def test_expanded_struct_paths_restore_only_legacy_colliding_classes(self):
+        u8 = FieldDef(
+            name="H",
+            field_type="U8",
+            original_type="System.Byte",
+            size=1,
+            align=1,
+            is_array=False,
+        )
+        layouts = {
+            "app.Leaf": (
+                2,
+                [
+                    ("Empty", "Struct", "app.Empty", False),
+                    ("H", "U8", "System.Byte", False),
+                ],
+            ),
+            "app.Mid": (3, [("S", "Struct", "app.Leaf", False)]),
+            "app.Single": (4, [("M", "Struct", "app.Mid", False)]),
+            "app.Pair": (
+                5,
+                [("A", "Struct", "app.Mid", False), ("B", "Struct", "app.Mid", False)],
+            ),
+        }
+        full = ("STRUCT_A_STRUCT_S_H", "STRUCT_B_STRUCT_S_H")
+        for names, keys in (
+            (("STRUCT_S_H", "STRUCT_S_H"), ("STRUCT_S_H#1", "STRUCT_S_H#2")),
+            (full, full),
+        ):
+            specs = (
+                ("app.Empty", ()),
+                ("app.Leaf", ("H",)),
+                ("app.Mid", ("STRUCT_S_H",)),
+                ("app.Single", ("STRUCT_M_STRUCT_S_H",)),
+                ("app.Pair", names),
+            )
+            typedb = TypeDB(
+                classes={
+                    idx: ClassDef(
+                        name=cls_name,
+                        crc=idx,
+                        fields=[
+                            replace(
+                                u8,
+                                name=field_name,
+                            )
+                            for field_name in fields
+                        ],
+                    )
+                    for idx, (cls_name, fields) in enumerate(
+                        specs,
+                        start=1,
+                    )
+                }
+            )
+            exporter = ContainerExporter(
+                typedb=typedb,
+                schema_path=Path("schema.json"),
+            )
+            exporter._apply_enum_context(raw={"struct_layouts": layouts})
+            self.assertEqual(
+                first=exporter.readable_struct_paths,
+                second={
+                    "app.Pair": {keys[0]: ("A", "S", "H"), keys[1]: ("B", "S", "H")}
+                },
+            )
+            self.assertEqual(
+                first=exporter._postprocess_enum_nodes(
+                    value={"app.Pair": {keys[0]: 1, keys[1]: 2}}
+                ),
+                second={"app.Pair": {"A": {"S": {"H": 1}}, "B": {"S": {"H": 2}}}},
+            )
 
 
 if __name__ == "__main__":

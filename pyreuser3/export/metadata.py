@@ -18,17 +18,38 @@ from ..rich_ui import get_console
 from ..schema import ClassDef, FieldDef, TypeDB
 
 
+def _legacy_struct_field_name(path: tuple[str, ...]) -> str:
+    """Return the immediate-parent flattened name produced by REFramework."""
+    return path[0] if len(path) == 1 else f"STRUCT_{path[-2]}_{path[-1]}"
+
+
+def _full_struct_field_name(path: tuple[str, ...]) -> str:
+    """Return the full recursive prefix name restored for nested structs."""
+    if len(path) == 1:
+        return path[0]
+    return "".join(f"STRUCT_{part}_" for part in path[:-1]) + path[-1]
+
+
+def _has_legacy_struct_collision(paths: list[tuple[str, ...]]) -> bool:
+    """Return whether legacy immediate-parent flattening would produce duplicate keys."""
+    return len({_legacy_struct_field_name(path=path) for path in paths}) < len(paths)
+
+
 def _expanded_struct_paths(
     typedb: TypeDB,
     class_def: ClassDef,
     layouts: dict,
     ancestors: tuple[str, ...] = (),
 ) -> list[tuple[str, ...]] | None:
-    """Replay the template generator's immediate-parent prefixes only on an exact match."""
-    if class_def.name in ancestors or not class_def.fields:
+    """Match flattened inline Struct fields to declared paths on exact evidence."""
+    if class_def.name in ancestors:
+        return None
+    if not ancestors and not class_def.fields:
         return None
     layout = layouts.get(class_def.name)
     if layout is None:
+        if not class_def.fields:
+            return []
         # Leaf classes come directly from the template. A second flattened
         # level without declarations would leave the original path ambiguous.
         if class_def.numbered_fields or any(
@@ -77,15 +98,24 @@ def _expanded_struct_paths(
             layouts=layouts,
             ancestors=ancestors + (class_def.name,),
         )
-        if not child_paths:
+        if child_paths is None:
             return None
-        for leaf, path in zip(child.fields, child_paths):
-            item = next(fields, None)
-            # Deeper recursion replaces the prefix instead of appending to it.
-            expected = f"STRUCT_{name}_{leaf.name}" if len(path) == 1 else leaf.name
+        for leaf, path in zip(
+            child.fields,
+            child_paths,
+        ):
+            item = next(
+                fields,
+                None,
+            )
+            full_path = (name,) + path
+            expected_names = (
+                _legacy_struct_field_name(path=full_path),
+                _full_struct_field_name(path=full_path),
+            )
             if (
                 item is None
-                or item.name != expected
+                or item.name not in expected_names
                 or item.field_type != leaf.field_type
                 or item.original_type != leaf.original_type
                 or item.is_array != leaf.is_array
@@ -93,7 +123,7 @@ def _expanded_struct_paths(
                 or item.align != leaf.align
             ):
                 return None
-            paths.append((name,) + path)
+            paths.append(full_path)
     return paths if len(paths) == len(class_def.fields) else None
 
 
@@ -333,18 +363,29 @@ class ExporterMetadataMixin:
         self.readable_struct_paths = {}
         layouts = raw.get("struct_layouts", {})
         if getattr(self, "json_format", "readable") == "readable" and layouts:
-            for name in layouts:
+            for name, (_crc, members) in layouts.items():
                 class_def = self.typedb.class_by_name(name=name)
-                if class_def is None or not class_def.numbered_fields:
+                if class_def is None:
+                    continue
+                if not class_def.numbered_fields and not any(
+                    code == "Struct" and not array and original in layouts
+                    for _member_name, code, original, array in members
+                ):
                     continue
                 paths = _expanded_struct_paths(
                     typedb=self.typedb,
                     class_def=class_def,
                     layouts=layouts,
                 )
-                if paths:
+                if paths and (
+                    class_def.numbered_fields
+                    or _has_legacy_struct_collision(paths=paths)
+                ):
                     self.readable_struct_paths[name] = dict(
-                        zip(class_def.fields_by_key, paths)
+                        zip(
+                            class_def.fields_by_key,
+                            paths,
+                        )
                     )
 
         class_field_fixed_types = raw.get("class_field_fixed_types")
