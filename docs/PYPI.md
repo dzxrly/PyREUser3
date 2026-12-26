@@ -66,7 +66,7 @@ Re-export JSON from original `.user.3` files with a matching schema, refresh `En
 | Options | Use `schema_path` in Python (`user_magic` and `rsz_magic` keyword-only on `REUser3Converter`), `-s`/`--schema-path` in the command line, and no `--root-dir` in `pyreuser3-web`. |
 | Strings | `String`, `Resource`, and `RuntimeType` export zero length as `""` (`readable`) or `null` (`repack`), and one terminator as `""`. `C8` stays `raw`. Register new `Resource` paths in `_usr.resources`. |
 | Numerics | `Color` uses four `RGBA` ints, `Position` three doubles, and `Vec2`/`Vec3` four floats. Non-finite values stay `raw`. Numeric `NaN` and infinity fail on pack. |
-| Keys | `repack` keeps `#1`, `#2`, ... suffixes. `readable` restores nested paths when dump metadata validates, otherwise keeps `#`. Real `index` stays. |
+| Keys | `repack` uses the active schema's field keys (`#1`, `#2`, ... for colliding names, or full nested prefixes when supplied; re-export affected JSON if switching to a schema with changed field names). `readable` restores nested paths for structs that collide under legacy flattening when dump metadata validates, otherwise keeps flat keys. Real `index` stays. |
 | Enums | Declared width and signedness apply throughout. Undeclared enums keep raw integers. |
 | Curves | Validated `via.KeyFrame` exports an object (`raw` otherwise). Validated `LoopCount` uses `Count` and `High16` (`raw` without validated metadata). |
 | `Bitset` | Output uses raw indices (`readable`) or words (`repack`), rejecting enum labels. |

@@ -213,7 +213,7 @@ repack_data = converter.user3_to_json(
 | 参数 | Python 仅用 `schema_path`（`REUser3Converter` 的 `user_magic`、`rsz_magic` 仅限关键字）。命令行仅用 `-s`/`--schema-path`。`pyreuser3-web` 移除 `--root-dir`。 |
 | 字符串 | `String`、`Resource`、`RuntimeType` 零长度导出为 `""`（`readable`）或 `null`（`repack`），单终止符均为 `""`。`C8` 保留 `raw`。新 `Resource` 须登记到 `_usr.resources`。 |
 | 数值 | `Color` 用四个 `RGBA` 整数，`Position` 用三个双精度值，`Vec2`/`Vec3` 保留四个浮点。非有限值保留 `raw`，回包拒绝数值型 `NaN` 和无穷大。 |
-| 重名键 | `repack` 保留 `#1`、`#2` 等编号。`readable` 在转储校验通过时恢复多层路径，否则保留 `#`。真实 `index` 保留。 |
+| 键名与嵌套 | `repack` 按当前模板字段名导出（重名保留 `#1`、`#2` 等编号，模板提供多层前缀时按完整键名导出；切换到字段名变化的新模板时，重导受影响的 JSON）。`readable` 在同版转储校验通过时对按旧规则会冲突的多层结构体恢复嵌套路径，否则保持扁平键。真实 `index` 保留。 |
 | 枚举 | 统一按声明位宽与符号解释，未声明时保留原整数。 |
 | 曲线 | 已验证 `via.KeyFrame` 导出对象（否则保留 `raw`）。已验证 `LoopCount` 用 `Count`/`High16`（无验证元数据时保留 `raw`）。 |
 | `Bitset` | 输出原始置位下标（`readable`）或字数组（`repack`），回包拒绝标签。 |
